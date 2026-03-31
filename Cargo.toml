@@ -1,0 +1,60 @@
+
+[package]
+edition = "2024"
+name = "rusty_rpf_key_stick"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+exclude = ["references/", "keys/", "dist/", "testserve/", "scripts/", "*.py", "pyproject.toml"]
+
+[build-dependencies]
+regex = "1.11.0"
+
+[dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+embedded-hal = "1.0.0"
+defmt = "1"
+defmt-rtt = "1"
+ssd1306 = "0.9"
+embedded-graphics = "0.8"
+heapless = "0.8"
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh"] }
+aes = { version = "0.8", default-features = false }
+cbc = { version = "0.1", default-features = false }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
+rand_core = { version = "0.6", default-features = false }
+rand_chacha = { version = "0.3", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["rand_core"] }
+# set , features = ["defmt"] for enable debug messages in usb
+usb-device = { version="0.3"} 
+usbd-hid = "0.7"
+critical-section = "1.1"
+minicbor = { version = "0.24", default-features = false, features = ["derive"] }
+minicbor-derive = "0.15"
+arrayvec = { version = "0.7", default-features = false }
+pio = { version = "0.2.1", default-features = false }
+fugit = "0.3"
+
+[features]
+# Build without persistent flash storage and without OTP interaction.
+# The master key lives in RAM only; all state is lost on power-off.
+# Intended for development / host-based testing only.
+dev-mode = []
+automatic_user_approval = []
+client_pin_info = []
+
+[target.'cfg( target_arch = "arm" )'.dependencies]
+panic-probe = { version = "1", features = ["print-defmt"] }
+
+# Optimize all dependencies in debug builds — crypto operations (P256, AES-GCM,
+# SHA-256, Ed25519) are unusably slow without optimisation on Cortex-M33.
+[profile.dev.package."*"]
+opt-level = 2
+
+[target.riscv32imac-unknown-none-elf.dependencies]
+rp235x-hal = { version = "0.3", features = ["rt", "critical-section-impl"] }
+
+[target."thumbv8m.main-none-eabihf".dependencies]
+rp235x-hal = { version = "0.3", features = ["rt", "critical-section-impl"] }

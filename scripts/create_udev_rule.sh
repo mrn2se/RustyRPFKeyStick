@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -e
+
+# --- settings ---
+RULE_FILE="/etc/udev/rules.d/70-own_pico_key.rules"
+# -----------------------------------
+
+# store current directory
+pushd . >/dev/null
+
+# on exit restore original directory
+cleanup() {
+    popd >/dev/null
+}
+trap cleanup EXIT   
+
+# check if running in the scripts directlory
+if [ "$(basename "$PWD")" == "scripts" ]; then
+    # go to parent directory (project root)
+    cd ..
+fi
+
+# check if the current directory is the project root (where Cargo.toml is)
+
+if [ ! -f "Cargo.toml" ]; then
+    echo "Error: Please run this script from the project root (where Cargo.toml is located)."
+    exit 1
+fi
+
+normalize_hex() {
+    local v=$1
+    v=${v#0x}
+    v=${v#0X}
+    v=$(echo "$v" | tr '[:upper:]' '[:lower:]')
+    v=$(echo "$v" | sed 's/^0*//')
+    [ -z "$v" ] && v=0
+    printf "%04s" "$v" | tr ' ' 0
+}
+
+vid=""
+pid=""
+
+# 1) Explicit build override
+if [ -n "$USB_VID" ] && [ -n "$USB_PID" ]; then
+    vid=$(normalize_hex "$USB_VID")
+    pid=$(normalize_hex "$USB_PID")
+else
+    # 2) Build output from build.rs (if build has run)
+    out_usb=$(find target -path "target/*/build/*/out/usb_ids.rs" -type f -print -quit 2>/dev/null || true)
+    if [ -n "$out_usb" ]; then
+        vid_raw=$(grep -E '^const USB_VID' "$out_usb" | head -n1 | sed -nE 's/^.*= 0x([0-9A-Fa-f]+);.*$/\1/p')
+        pid_raw=$(grep -E '^const USB_PID' "$out_usb" | head -n1 | sed -nE 's/^.*= 0x([0-9A-Fa-f]+);.*$/\1/p')
+        if [ -n "$vid_raw" ] && [ -n "$pid_raw" ]; then
+            vid=$(normalize_hex "$vid_raw")
+            pid=$(normalize_hex "$pid_raw")
+        fi
+    fi   
+fi
+
+# 4) Final fallback to pid.codes defaults
+if [ -z "$vid" ] || [ -z "$pid" ]; then
+    vid="1209"
+    pid="0009"
+fi
+
+echo "Using VID:PID = $vid:$pid"
+echo "Creating udev rule at $RULE_FILE"
+
+sudo sh -c "cat > '$RULE_FILE' <<EOF
+ACTION!=\"add|change\", GOTO=\"fido_end\"
+# Own Pico Key by pid.codes
+KERNEL==\"hidraw*\", SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"$vid\", ATTRS{idProduct}==\"$pid\", TAG+=\"uaccess\", GROUP=\"plugdev\", MODE=\"0660\"
+LABEL=\"fido_end\"
+EOF"
+
+# Reload rules and retrigger udev (no reboot needed)
+sudo udevadm control --reload-rules && sudo udevadm trigger 
+
+echo "Wrote $RULE_FILE for VID:PID $vid:$pid"

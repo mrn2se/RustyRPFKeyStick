@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FIDO2 Demo (Register / Login)</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0b1020;
+      --panel: #121a2f;
+      --text: #e6e6e6;
+      --muted: #a8b3cf;
+      --accent: #5aa2ff;
+      --border: #243055;
+      --success: #39d98a;
+      --warn: #ffd166;
+      --error: #ff6b6b;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(1200px 800px at 20% 0%, #16213a 0%, var(--bg) 50%) fixed;
+      color: var(--text);
+    }
+
+    header {
+      padding: 32px 24px 12px;
+      text-align: center;
+    }
+
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+    }
+
+    header p {
+      margin: 0;
+      color: var(--muted);
+    }
+
+    main {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 16px 24px 48px;
+      display: grid;
+      gap: 16px;
+      grid-template-columns: 1fr;
+    }
+
+    @media (min-width: 900px) {
+      main {
+        grid-template-columns: 1.1fr 0.9fr;
+      }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    .section-title {
+      margin: 0 0 12px;
+      font-size: 16px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    label {
+      display: block;
+      margin: 10px 0 6px;
+      color: var(--muted);
+    }
+
+    input,
+    select,
+    button {
+      width: 100%;
+      padding: 12px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f1629;
+      color: var(--text);
+      font-size: 14px;
+    }
+
+    button {
+      margin-top: 10px;
+      background: linear-gradient(180deg, #2c6fff, #2359cc);
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button.secondary {
+      background: #1a2238;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
+    .row {
+      display: grid;
+      gap: 10px;
+      grid-template-columns: 1fr;
+    }
+
+    @media (min-width: 600px) {
+      .row {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: #0f1629;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .log {
+      height: 520px;
+      overflow: auto;
+      background: #0b1222;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      white-space: pre-wrap;
+    }
+
+    .log .line {
+      padding: 2px 0;
+    }
+
+    .log .ok {
+      color: var(--success);
+    }
+
+    .log .warn {
+      color: var(--warn);
+    }
+
+    .log .err {
+      color: var(--error);
+    }
+
+    .hint {
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+
+<body>
+  <header>
+    <h1>FIDO2 Demo (Register / Login)</h1>
+    <p>Client-only demo for testing WebAuthn with a FIDO2 key or platform authenticator.</p>
+  </header>
+  <main>
+    <section class="card">
+      <div class="section-title">Authenticator Actions</div>
+      <div class="row">
+        <div>
+          <label for="username">Username</label>
+          <input id="username" placeholder="alice" autocomplete="username" />
+        </div>
+        <div>
+          <label for="displayName">Display name</label>
+          <input id="displayName" placeholder="Alice" />
+        </div>
+      </div>
+
+      <label for="attestation">Attestation</label>
+      <select id="attestation">
+        <option value="none">none</option>
+        <option value="indirect">indirect</option>
+        <option value="direct">direct</option>
+        <option value="enterprise">enterprise</option>
+      </select>
+
+      <div class="row">
+        <button id="registerBtn">Register (Create Credential)</button>
+        <button id="loginBtn" class="secondary">Login (Get Assertion)</button>
+      </div>
+
+      <div class="row">
+        <button id="clearStored" class="secondary">Clear Stored Credential</button>
+        <button id="clearLog" class="secondary">Clear Log</button>
+      </div>
+
+      <p class="hint">This demo stores the last credential ID in local storage for login. Challenges are generated
+        client-side for simplicity.</p>
+    </section>
+
+    <section class="card">
+      <div class="section-title">Log (Always Visible)</div>
+      <div class="log" id="log"></div>
+    </section>
+  </main>
+
+  <script>
+    const logEl = document.getElementById('log');
+    const usernameEl = document.getElementById('username');
+    const displayNameEl = document.getElementById('displayName');
+    const attestationEl = document.getElementById('attestation');
+    const registerBtn = document.getElementById('registerBtn');
+    const loginBtn = document.getElementById('loginBtn');
+
+    const STORAGE_KEY = 'demoCredentialId';
+
+    function log(line, level = 'info') {
+      const div = document.createElement('div');
+      div.className = `line ${level === 'ok' ? 'ok' : level === 'warn' ? 'warn' : level === 'err' ? 'err' : ''}`;
+      const ts = new Date().toISOString().split('T')[1].replace('Z', '');
+      div.textContent = `[${ts}] ${line}`;
+      logEl.appendChild(div);
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+
+    function randomBytes(len) {
+      const bytes = new Uint8Array(len);
+      crypto.getRandomValues(bytes);
+      return bytes;
+    }
+
+    function toBase64Url(buf) {
+      const bytes = new Uint8Array(buf);
+      let str = '';
+      for (const b of bytes) str += String.fromCharCode(b);
+      return btoa(str).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+    }
+
+    function fromBase64Url(b64url) {
+      const pad = '='.repeat((4 - (b64url.length % 4)) % 4);
+      const base64 = (b64url + pad).replace(/-/g, '+').replace(/_/g, '/');
+      const str = atob(base64);
+      const bytes = new Uint8Array(str.length);
+      for (let i = 0; i < str.length; i++) bytes[i] = str.charCodeAt(i);
+      return bytes.buffer;
+    }
+
+    function getStoredCredentialId() {
+      const stored = localStorage.getItem(STORAGE_KEY);
+      return stored ? fromBase64Url(stored) : null;
+    }
+
+    function setStoredCredentialId(credIdBuf) {
+      localStorage.setItem(STORAGE_KEY, toBase64Url(credIdBuf));
+    }
+
+    function clearStoredCredentialId() {
+      localStorage.removeItem(STORAGE_KEY);
+    }
+
+    function createPublicKeyOptions() {
+      const username = usernameEl.value.trim() || 'user';
+      const displayName = displayNameEl.value.trim() || username;
+
+      return {
+        challenge: randomBytes(32),
+        rp: { name: 'FIDO2 Demo', id: location.hostname },
+        user: {
+          id: randomBytes(16),
+          name: username,
+          displayName: displayName,
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },   // ES256
+          { type: 'public-key', alg: -257 }, // RS256
+        ],
+        authenticatorSelection: {
+          residentKey: 'preferred',
+          userVerification: 'preferred',
+        },
+        timeout: 60000,
+        attestation: attestationEl.value,
+      };
+    }
+
+    function createGetOptions(credIdBuf) {
+      return {
+        challenge: randomBytes(32),
+        timeout: 60000,
+        userVerification: 'preferred',
+        allowCredentials: credIdBuf ? [{ type: 'public-key', id: new Uint8Array(credIdBuf) }] : [],
+      };
+    }
+
+    function summarizeCredential(cred) {
+      return {
+        id: cred.id,
+        rawId: toBase64Url(cred.rawId),
+        type: cred.type,
+        clientDataJSON: toBase64Url(cred.response.clientDataJSON),
+        attestationObject: cred.response.attestationObject ? toBase64Url(cred.response.attestationObject) : undefined,
+      };
+    }
+
+    function summarizeAssertion(assertion) {
+      return {
+        id: assertion.id,
+        rawId: toBase64Url(assertion.rawId),
+        type: assertion.type,
+        clientDataJSON: toBase64Url(assertion.response.clientDataJSON),
+        authenticatorData: toBase64Url(assertion.response.authenticatorData),
+        signature: toBase64Url(assertion.response.signature),
+        userHandle: assertion.response.userHandle ? toBase64Url(assertion.response.userHandle) : null,
+      };
+    }
+
+    async function register() {
+      if (!window.PublicKeyCredential) {
+        log('WebAuthn not supported in this browser.', 'err');
+        return;
+      }
+
+      try {
+        const options = createPublicKeyOptions();
+        log('Creating credential with options:');
+        log(JSON.stringify({ ...options, challenge: toBase64Url(options.challenge), user: { ...options.user, id: toBase64Url(options.user.id) } }, null, 2));
+
+        const credential = await navigator.credentials.create({ publicKey: options });
+        if (!credential) {
+          log('Credential creation returned null.', 'err');
+          return;
+        }
+
+        setStoredCredentialId(credential.rawId);
+        log('Credential created successfully.', 'ok');
+        log(JSON.stringify(summarizeCredential(credential), null, 2));
+      } catch (err) {
+        console.error(err);
+        log(`Register error: ${err.message || err}`, 'err');
+      }
+    }
+
+    async function login() {
+      if (!window.PublicKeyCredential) {
+        log('WebAuthn not supported in this browser.', 'err');
+        return;
+      }
+
+      try {
+        const storedId = getStoredCredentialId();
+        if (!storedId) {
+          log('No stored credential ID. Register first.', 'warn');
+        }
+
+        const options = createGetOptions(storedId);
+        log('Requesting assertion with options:');
+        log(JSON.stringify({ ...options, challenge: toBase64Url(options.challenge), allowCredentials: options.allowCredentials.map(c => ({ ...c, id: toBase64Url(c.id) })) }, null, 2));
+
+        const assertion = await navigator.credentials.get({ publicKey: options });
+        if (!assertion) {
+          log('Assertion request returned null.', 'err');
+          return;
+        }
+
+        log('Assertion received successfully.', 'ok');
+        log(JSON.stringify(summarizeAssertion(assertion), null, 2));
+      } catch (err) {
+        console.error(err);
+        log(`Login error: ${err.message || err}`, 'err');
+      }
+    }
+
+    document.getElementById('clearStored').addEventListener('click', () => {
+      clearStoredCredentialId();
+      log('Stored credential cleared.', 'warn');
+    });
+
+    document.getElementById('clearLog').addEventListener('click', () => {
+      logEl.innerHTML = '';
+      log('Log cleared.');
+    });
+
+    registerBtn.addEventListener('click', register);
+    loginBtn.addEventListener('click', login);
+
+    log('Ready. Enter a username and choose Register or Login.');
+  </script>
+</body>
+
+</html>
