@@ -38,6 +38,7 @@ use minicbor::data::Type;
 
 use p256::ecdh::diffie_hellman;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer};
+use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::FromSec1Point;
 use p256::{PublicKey, Sec1Point, SecretKey};
 use sha2::{Digest, Sha256};
@@ -648,17 +649,9 @@ impl Ctap {
             }
             0x02 => {
                 // getKeyAgreement
-                // Rejection-sample a uniform scalar in [1, n) straight from the
-                // device RNG. (A local ChaCha20Rng + generate_from_rng here
-                // needs >30 KB of extra stack in debug builds and overflows
-                // Core 1's stack.)
-                let secret = loop {
-                    let mut candidate = [0u8; 32];
-                    rng.fill(&mut candidate).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-                    if let Ok(sk) = SecretKey::from_bytes(&candidate.into()) {
-                        break sk;
-                    }
-                };
+                // Ephemeral key straight from the device CSPRNG (TRNG-seeded).
+                let secret =
+                    SecretKey::try_generate_from_rng(rng).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
                 let public = secret.public_key();
                 let mut out = Vec::<u8, 512>::new();
                 out.push_map_start(1).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;

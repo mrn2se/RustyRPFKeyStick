@@ -74,7 +74,7 @@ fn ws2812_program() -> Program<32> {
             target: 0,
         },
         side_set: SideSet::new(false, 1, false),
-        // Plain RP2040-compatible instructions only.
+        // Uses no RP2350-only PIO instructions.
         version: PioVersion::V0,
     }
 }
