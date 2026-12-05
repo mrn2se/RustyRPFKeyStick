@@ -11,7 +11,7 @@ pub mod rng;
 pub mod rng {
     use core::result::Result::Ok;
     use rand_chacha::ChaCha20Rng;
-    use rand_core::{RngCore, SeedableRng};
+    use rand_core::{Rng, SeedableRng};
 
     pub struct RngProvider {
         csprng: ChaCha20Rng,

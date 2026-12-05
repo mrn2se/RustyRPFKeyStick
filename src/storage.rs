@@ -14,7 +14,7 @@
 //!
 //! Flash operations run from RAM to avoid XIP conflicts during flash writes.
 
-use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use core::option::Option::{self, None, Some};
 use core::result::Result::{self, Err, Ok};
@@ -457,7 +457,7 @@ impl Storage {
             Aes256Gcm::new_from_slice(&self.device_key).map_err(|_| StorageError::CryptoFailure)?;
         let mut buffer = *plaintext;
         let tag = cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&nonce), b"", &mut buffer)
+            .encrypt_inout_detached(&Nonce::from(nonce), b"", (&mut buffer[..]).into())
             .map_err(|_| StorageError::CryptoFailure)?;
         let mut tag_bytes = [0u8; CREDENTIAL_TAG_SIZE];
         tag_bytes.copy_from_slice(tag.as_slice());
@@ -476,11 +476,11 @@ impl Storage {
             Aes256Gcm::new_from_slice(&self.device_key).map_err(|_| StorageError::CryptoFailure)?;
         let mut buffer = slot.ciphertext;
         cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&slot.nonce),
+            .decrypt_inout_detached(
+                &Nonce::from(slot.nonce),
                 b"",
-                &mut buffer,
-                aes_gcm::Tag::from_slice(&slot.tag),
+                (&mut buffer[..]).into(),
+                &aes_gcm::Tag::from(slot.tag),
             )
             .map_err(|_| StorageError::CryptoFailure)?;
         Ok(buffer)
@@ -579,7 +579,7 @@ impl Storage {
             )
         };
         let tag = cipher
-            .encrypt_in_place_detached(Nonce::from_slice(&nonce), b"", plaintext_bytes)
+            .encrypt_inout_detached(&Nonce::from(nonce), b"", plaintext_bytes.into())
             .unwrap();
 
         let header = FlashHeader {
@@ -666,11 +666,11 @@ impl Storage {
 
         let cipher = Aes256Gcm::new_from_slice(key).ok()?;
         if cipher
-            .decrypt_in_place_detached(
-                Nonce::from_slice(&header.nonce),
+            .decrypt_inout_detached(
+                &Nonce::from(header.nonce),
                 b"",
-                &mut ciphertext,
-                aes_gcm::Tag::from_slice(tag),
+                (&mut ciphertext[..]).into(),
+                &aes_gcm::Tag::try_from(tag).ok()?,
             )
             .is_err()
         {
