@@ -18,7 +18,7 @@ target = "thumbv8m.main-none-eabihf"
 # target = "riscv32imac-unknown-none-elf"
 
 # Target specific options
-[target.thumbv6m-none-eabi]
+[target."thumbv6m-none-eabi"]
 # Pass some extra options to rustc, some of which get passed on to the linker.
 #
 # * linker argument --nmagic turns off page alignment of sections (which saves
@@ -47,7 +47,7 @@ runner = "probe-rs run --chip ${CHIP} --protocol swd"
 #
 # The FPU is enabled by default, and float function arguments use FPU
 # registers.
-[target.thumbv8m.main-none-eabihf]
+[target."thumbv8m.main-none-eabihf"]
 # Pass some extra options to rustc, some of which get passed on to the linker.
 #
 # * linker argument --nmagic turns off page alignment of sections (which saves
@@ -77,7 +77,7 @@ runner = "probe-rs run --chip ${CHIP} --protocol swd"
 #
 # Hazard 3 does not have an FPU and so float function arguments use integer
 # registers.
-[target.riscv32imac-unknown-none-elf]
+[target."riscv32imac-unknown-none-elf"]
 # Pass some extra options to rustc, some of which get passed on to the linker.
 #
 # * linker argument --nmagic turns off page alignment of sections (which saves
