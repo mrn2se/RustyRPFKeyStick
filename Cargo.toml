@@ -51,6 +51,13 @@ panic-probe = { version = "1", features = ["print-defmt"] }
 [profile.dev.package."*"]
 opt-level = 2
 
+# The firmware crate itself also needs some optimisation in debug builds:
+# generic crypto/RNG code (e.g. rand_chacha 0.10's block function) is
+# monomorphized here, and at opt-level 0 it needs >30 KB of stack per call,
+# overflowing Core 1's 64 KB stack.
+[profile.dev]
+opt-level = 1
+
 [target.riscv32imac-unknown-none-elf.dependencies]
 rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }
 
