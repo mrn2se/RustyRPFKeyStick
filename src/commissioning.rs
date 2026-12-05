@@ -8,12 +8,14 @@
 //! subsequent boot the key is read back from OTP.
 //!
 //! The OTP key is the sole AES-256-GCM encryption key for the entire flash
-//! storage state.  Once the `DEBUG_DISABLE` critical flag (CRIT1, Boot
-//! Configuration page 1) is set by `scripts/provision_otp.sh --disable-debug`,
-//! no external tool can extract the key from the device.
+//! storage state.  The firmware sets no permanent OTP locks: until the
+//! production lockdown in `docs/SECURE_BOOT.md` is complete (page lock via
+//! `scripts/lock_key_page.sh`, secure boot, `DEBUG_DISABLE`), the key can be
+//! read through BOOTSEL/picotool, SWD or other firmware.
 //!
 //! After the key is read into RAM, the OTP page is soft-locked to
 //! INACCESSIBLE (\u00a713.5) so no further reads are possible until chip reset.
+//! This soft lock is volatile.
 //!
 //! [`Commissioning::is_initialized()`] returns `true` when the OTP key rows
 //! are non-zero, i.e. after first-boot provisioning has completed.

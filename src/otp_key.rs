@@ -8,14 +8,22 @@
 //! # Physical security model  (RP2350 datasheet §13)
 //!
 //! OTP cells are one-time-programmable (0 → 1 only), so the key cannot be
-//! overwritten or erased after provisioning.  External read-out via SWD/JTAG
-//! is prevented by setting the `DEBUG_DISABLE` critical flag (CRIT1, Boot
-//! Configuration page 1) via `scripts/provision_otp.sh --disable-debug`
-//! after production deployment — see §13.4.
+//! erased after provisioning.  The firmware itself never sets permanent lock
+//! bits; production devices are locked down with the scripts (order and
+//! rationale in `docs/SECURE_BOOT.md`):
+//!
+//! - `scripts/lock_key_page.sh` sets `PAGE8_LOCK1` permanently: Secure
+//!   read-only, Non-secure and bootloader (picotool) inaccessible.  Without
+//!   it, anyone can read the key in BOOTSEL mode.
+//! - `scripts/provision_otp.sh --enable-secure-boot` so no other firmware can
+//!   run and read the key with Secure access.
+//! - `scripts/provision_otp.sh --disable-debug` sets `CRIT1.DEBUG_DISABLE`
+//!   against SWD/JTAG read-out (§13.4).
 //!
 //! After the key is read into RAM at boot, the containing OTP page is
-//! soft-locked to `INACCESSIBLE` so that no code — including this firmware —
-//! can read the key rows again until the next chip reset (§13.5).
+//! soft-locked (`SW_LOCK8`) to `INACCESSIBLE` so that no code — including this
+//! firmware — can read the key rows again until the next chip reset (§13.5).
+//! This soft lock is volatile and does not replace the permanent page lock.
 //!
 //! During provisioning, chaff rows (§13.8.2) are written with the 24-bit
 //! bitwise complement of the raw ECC-encoded key-row values to mitigate
