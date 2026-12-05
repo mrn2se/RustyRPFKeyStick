@@ -45,7 +45,8 @@ MEMORY {
   } INSERT AFTER .vector_table;
 
   /* move .text to start /after/ the boot info */
-  _stext = ADDR(.start_block) + SIZEOF(.start_block);
+  /* Align like cortex-m-rt >= 0.7.6 does: .text may need more than 4-byte alignment */
+  _stext = ALIGN(ADDR(.start_block) + SIZEOF(.start_block), ALIGNOF(.text));
 
   SECTIONS {
       /* ### Picotool 'Binary Info' Entries
