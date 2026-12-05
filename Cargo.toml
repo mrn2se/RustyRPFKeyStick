@@ -28,12 +28,12 @@ rand_chacha = { version = "0.10", default-features = false }
 ed25519-dalek = { version = "3", default-features = false, features = ["rand_core"] }
 # set , features = ["defmt"] for enable debug messages in usb
 usb-device = { version="0.3"} 
-usbd-hid = "0.7"
+usbd-hid = "0.10"
 critical-section = "1.1"
 minicbor = { version = "0.24", default-features = false, features = ["derive"] }
 minicbor-derive = "0.15"
 arrayvec = { version = "0.7", default-features = false }
-pio = { version = "0.2.1", default-features = false }
+pio = { version = "0.3", default-features = false }
 fugit = "0.3"
 
 [features]
@@ -53,7 +53,7 @@ panic-probe = { version = "1", features = ["print-defmt"] }
 opt-level = 2
 
 [target.riscv32imac-unknown-none-elf.dependencies]
-rp235x-hal = { version = "0.3", features = ["rt", "critical-section-impl"] }
+rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }
 
 [target."thumbv8m.main-none-eabihf".dependencies]
-rp235x-hal = { version = "0.3", features = ["rt", "critical-section-impl"] }
+rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }

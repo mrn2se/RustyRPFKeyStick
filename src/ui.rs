@@ -15,7 +15,7 @@ use ssd1306::{I2CDisplayInterface, Ssd1306, prelude::*};
 
 use hal::pac;
 use hal::pio::{PIOBuilder, PIOExt, PinDir, SM0, ShiftDirection, Tx};
-use pio::{Program, SideSet, Wrap};
+use pio::{PioVersion, Program, SideSet, Wrap};
 use rp235x_hal as hal;
 use rp235x_hal::clocks::Clock;
 
@@ -74,6 +74,8 @@ fn ws2812_program() -> Program<32> {
             target: 0,
         },
         side_set: SideSet::new(false, 1, false),
+        // Plain RP2040-compatible instructions only.
+        version: PioVersion::V0,
     }
 }
 
