@@ -15,7 +15,7 @@ cortex-m-rt = "0.7"
 embedded-hal = "1.0.0"
 defmt = "1"
 defmt-rtt = "1"
-ssd1306 = "0.9"
+ssd1306 = "0.10"
 embedded-graphics = "0.8"
 heapless = "0.9"
 sha2 = { version = "0.11", default-features = false }
