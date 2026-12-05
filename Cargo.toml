@@ -41,6 +41,9 @@ fugit = "0.3"
 # Intended for development / host-based testing only.
 dev-mode = []
 automatic_user_approval = []
+# User-presence button is a plain push button from GPIO29 to GND (active low)
+# instead of a touch module that drives GPIO29 high when touched.
+button_active_low = []
 client_pin_info = []
 
 [target.'cfg( target_arch = "arm" )'.dependencies]

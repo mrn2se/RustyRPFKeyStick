@@ -219,8 +219,14 @@ impl Ui {
     }
 
     pub fn is_user_present(&mut self) -> bool {
-        // Button is active high
-        self.button.is_high().unwrap_or(false)
+        if cfg!(feature = "button_active_low") {
+            // Plain push button from GPIO29 to GND (or GPIO27, held low):
+            // the pull-up keeps the pin high until the button is pressed.
+            self.button.is_low().unwrap_or(false)
+        } else {
+            // Touch module on GPIO27-29 drives its output high when touched.
+            self.button.is_high().unwrap_or(false)
+        }
     }
 
     pub fn set_led_idle(&mut self) {
