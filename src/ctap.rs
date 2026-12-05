@@ -57,8 +57,7 @@ pub const CTAP2_ERR_DENIED: u8 = 0x27;
 pub const CTAP2_ERR_PIN_AUTH_ERR: u8 = 0x33;
 pub const CTAP2_ERR_PIN_REQUIRED: u8 = 0x36;
 pub const CTAP2_ERR_CANCELLED: u8 = 0x2D;
-pub const CTAP2_ERR_TIMEOUT: u8 = 0x5B;
-pub const CTAP2_ERR_UP_REQUIRED: u8 = 0x28;
+pub const CTAP2_ERR_UP_REQUIRED: u8 = 0x3B;
 pub const CTAP2_ERR_INVALID_OPTION: u8 = 0x2C;
 
 pub const CTAP2_ERR_INVALID_COMMAND: u8 = 0x01;
@@ -68,7 +67,7 @@ pub const CTAP2_ERR_INVALID_LENGTH: u8 = 0x03;
 pub const CTAP2_ERR_CBOR_UNEXPECTED_TYPE: u8 = 0x11;
 #[allow(dead_code)]
 pub const CTAP2_ERR_MISSING_PARAMETER: u8 = 0x14;
-pub const CTAP2_ERR_KEY_STORE_FULL: u8 = 0x17;
+pub const CTAP2_ERR_KEY_STORE_FULL: u8 = 0x28;
 pub const CTAP2_ERR_CREDENTIAL_EXCLUDED: u8 = 0x19;
 #[allow(dead_code)]
 pub const CTAP2_ERR_OPERATION_DENIED: u8 = 0x27;
@@ -78,7 +77,7 @@ pub const CTAP2_ERR_PIN_BLOCKED: u8 = 0x32;
 pub const CTAP2_ERR_PIN_AUTH_INVALID: u8 = 0x33;
 pub const CTAP2_ERR_PIN_NOT_SET: u8 = 0x35;
 pub const CTAP2_ERR_PIN_POLICY_VIOLATION: u8 = 0x37;
-pub const CTAP2_ERR_USER_ACTION_TIMEOUT: u8 = 0x5B;
+pub const CTAP2_ERR_USER_ACTION_TIMEOUT: u8 = 0x2F;
 pub const CTAP2_ERR_NOT_ALLOWED: u8 = 0x30;
 pub const CTAP2_ERR_KEEPALIVE_CANCEL: u8 = 0x2D;
 #[allow(dead_code)]
