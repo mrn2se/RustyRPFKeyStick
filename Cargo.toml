@@ -17,7 +17,7 @@ defmt = "1"
 defmt-rtt = "1"
 ssd1306 = "0.9"
 embedded-graphics = "0.8"
-heapless = "0.8"
+heapless = "0.9"
 sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh"] }
