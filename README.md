@@ -94,13 +94,43 @@ cargo build --release --features dev-mode
 cargo build --release --features automatic_user_approval
 
 # Plain push button from GPIO29 to GND (or GPIO27) instead of a touch module
-cargo build --release --features button_active_low
+BUTTON_ACTIVE=low cargo build --release
 
 # Custom USB VID/PID (hex values, no 0x prefix)
 USB_VID=1209 USB_PID=0009 cargo build --release
 ```
 
 Only the standard build is a candidate for a production image.
+
+### Button wiring
+
+The user-presence button is configured at build time with environment
+variables.  The defaults match a touch module on GPIO27 (GND), GPIO28 (VCC)
+and GPIO29 (output, high when touched).
+
+| Variable          | Values               | Default |
+|-------------------|----------------------|---------|
+| `BUTTON_GPIO`     | 0–29                 | `29`    |
+| `BUTTON_ACTIVE`   | `high` / `low`       | `high`  |
+| `BUTTON_PULL`     | `up` / `down` / `none` | `up`  |
+| `BUTTON_GND_GPIO` | 0–29 / `none`        | `27`    |
+| `BUTTON_VCC_GPIO` | 0–29 / `none`        | `28`    |
+
+`BUTTON_GND_GPIO` and `BUTTON_VCC_GPIO` are driven low and high to power a
+touch module; set them to `none` if they are not needed.  Examples:
+
+```bash
+# Push button from GPIO5 to GND
+BUTTON_GPIO=5 BUTTON_ACTIVE=low BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
+
+# Push button from GPIO5 to 3V3
+BUTTON_GPIO=5 BUTTON_ACTIVE=high BUTTON_PULL=down BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
+```
+
+The build fails if a pin is used twice or clashes with the display
+(GPIO10–13) or the LED (GPIO16).  The `button_active_low` feature still
+works and is the same as `BUTTON_ACTIVE=low`.  Cargo rebuilds when a
+`BUTTON_*` variable changes.
 
 ## 📊 Compliance Status
 
