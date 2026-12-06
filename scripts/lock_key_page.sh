@@ -65,29 +65,9 @@ LOCK_NS=3
 LOCK_BL=3
 EXPECTED_LOCK_BYTE=$(( (LOCK_BL << 4) | (LOCK_NS << 2) | LOCK_S ))   # 0x3d
 
-# ── locate picotool ──────────────────────────────────────────────────────────
-find_picotool() {
-    if command -v picotool &>/dev/null; then
-        command -v picotool
-        return
-    fi
-    local PICO_SDK_PICOTOOL="$HOME/.pico-sdk/picotool"
-    if [[ -d "$PICO_SDK_PICOTOOL" ]]; then
-        local PT
-        PT=$(find "$PICO_SDK_PICOTOOL" -name "picotool" -type f | sort -rV | head -1)
-        if [[ -n "$PT" ]]; then
-            echo "$PT"
-            return
-        fi
-    fi
-    echo ""
-}
-
-PICOTOOL=$(find_picotool)
-if [[ -z "$PICOTOOL" ]]; then
-    echo "ERROR: picotool not found.  See scripts/seal_firmware.sh for install instructions."
-    exit 1
-fi
+# ── picotool + device selection ─────────────────────────────────────────────
+# shellcheck source=scripts/picotool_common.sh
+source "$REPO_ROOT/scripts/picotool_common.sh"
 
 # ── parse arguments ──────────────────────────────────────────────────────────
 DRY_RUN=false
@@ -110,21 +90,13 @@ done
 # Print the raw 24-bit value of an OTP row (hex), or nothing if unreadable.
 # Callers must never echo this for key rows.
 otp_raw() {
-    "$PICOTOOL" otp get -r "$1" 2>/dev/null \
+    pt otp get -r "$1" 2>/dev/null \
         | grep -oE 'VALUE 0x[0-9a-fA-F]+' | awk '{print $2}' | head -1
 }
 
 otp_field() {
-    "$PICOTOOL" otp get "$1" 2>/dev/null \
+    pt otp get "$1" 2>/dev/null \
         | grep -E "field $2 " | grep -oE '= (0x)?[0-9a-fA-F]+' | awk '{print $2}' | head -1
-}
-
-require_bootsel() {
-    if ! "$PICOTOOL" info >/dev/null 2>&1; then
-        echo "ERROR: No RP2350 in BOOTSEL mode found."
-        echo "       Hold BOOTSEL, plug in USB, release BOOTSEL, then retry."
-        exit 1
-    fi
 }
 
 # Count programmed key rows; returns "unreadable" if the bootloader refuses.
@@ -236,13 +208,13 @@ cat > "$PERMS_JSON" <<EOF
 }
 EOF
 
-CMD=("$PICOTOOL" otp permissions "$PERMS_JSON")
+CMD=(pt otp permissions "$PERMS_JSON")
 if [[ "$SIGN" == "true" ]]; then
     CMD+=(--hash --sign "$PRIVATE_KEY")
 fi
 
 echo "Planned change: PAGE${KEY_PAGE}_LOCK1 → 0x$(printf %02x $EXPECTED_LOCK_BYTE)  ($(describe_lock $EXPECTED_LOCK_BYTE))"
-echo "Command       : ${CMD[*]}"
+echo "Command       : $PICOTOOL ${CMD[*]:1} ${PT_DEV[*]}"
 echo "Permissions   :"
 cat "$PERMS_JSON"
 echo ""
@@ -276,7 +248,7 @@ fi
 echo ""
 echo "Waiting for the device to return to BOOTSEL…"
 for _ in $(seq 1 20); do
-    if "$PICOTOOL" info >/dev/null 2>&1; then break; fi
+    if select_rp2350 2>/dev/null && pt info >/dev/null 2>&1; then break; fi
     sleep 1
 done
 

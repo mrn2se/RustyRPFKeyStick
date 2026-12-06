@@ -41,29 +41,9 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$REPO_ROOT/dist"
 OTP_JSON="$DIST_DIR/otp.json"
 
-# ── locate picotool ──────────────────────────────────────────────────────────
-find_picotool() {
-    if command -v picotool &>/dev/null; then
-        command -v picotool
-        return
-    fi
-    local PICO_SDK_PICOTOOL="$HOME/.pico-sdk/picotool"
-    if [[ -d "$PICO_SDK_PICOTOOL" ]]; then
-        local PT
-        PT=$(find "$PICO_SDK_PICOTOOL" -name "picotool" -type f | sort -rV | head -1)
-        if [[ -n "$PT" ]]; then
-            echo "$PT"
-            return
-        fi
-    fi
-    echo ""
-}
-
-PICOTOOL=$(find_picotool)
-if [[ -z "$PICOTOOL" ]]; then
-    echo "ERROR: picotool not found.  See scripts/seal_firmware.sh for install instructions."
-    exit 1
-fi
+# ── picotool + device selection ─────────────────────────────────────────────
+# shellcheck source=scripts/picotool_common.sh
+source "$REPO_ROOT/scripts/picotool_common.sh"
 
 # ── parse arguments ──────────────────────────────────────────────────────────
 ENABLE_SECURE_BOOT=false
@@ -103,14 +83,10 @@ if [[ ! -f "$OTP_JSON" ]]; then
 fi
 
 # ── device must be in BOOTSEL ───────────────────────────────────────────────
-if ! "$PICOTOOL" info >/dev/null 2>&1; then
-    echo "ERROR: No RP2350 in BOOTSEL mode found."
-    echo "       Hold BOOTSEL, plug in USB, release BOOTSEL, then retry."
-    exit 1
-fi
+require_bootsel
 
 otp_field() {
-    "$PICOTOOL" otp get "$1" 2>/dev/null \
+    pt otp get "$1" 2>/dev/null \
         | grep -E "field $2 " | grep -oE '= (0x)?[0-9a-fA-F]+' | awk '{print $2}' | head -1
 }
 
@@ -156,7 +132,7 @@ fi
 # ── program public key hash into OTP ────────────────────────────────────────
 echo ""
 echo "Programming public key hash into OTP…"
-if ! "$PICOTOOL" otp load --json "$OTP_JSON"; then
+if ! pt otp load --json "$OTP_JSON"; then
     echo "ERROR: OTP load failed.  Is the device in BOOTSEL mode?"
     exit 1
 fi
@@ -179,7 +155,7 @@ if [[ "$ENABLE_SECURE_BOOT" == "true" ]]; then
     echo ""
     echo "Boot key slots marked valid: KEY_VALID=0x$(printf %x $KEY_VALID)"
     echo "⚠️  Enabling SECURE_BOOT_ENABLE OTP bit (CRIT1 bit 0) — point of no return…"
-    "$PICOTOOL" otp set CRIT1.SECURE_BOOT_ENABLE 0x1 || {
+    pt otp set CRIT1.SECURE_BOOT_ENABLE 0x1 || {
         echo ""
         echo "ERROR: Could not set CRIT1.SECURE_BOOT_ENABLE via picotool."
         echo ""
@@ -196,7 +172,7 @@ if [[ "$ENABLE_SECURE_BOOT" == "true" ]]; then
     UNUSED=$(( ~KEY_VALID & 0xF ))
     if (( UNUSED != 0 )); then
         echo "Marking unused boot-key slots invalid: KEY_INVALID=0x$(printf %x $UNUSED)…"
-        "$PICOTOOL" otp set BOOT_FLAGS1.KEY_INVALID "0x$(printf %x $UNUSED)" || {
+        pt otp set BOOT_FLAGS1.KEY_INVALID "0x$(printf %x $UNUSED)" || {
             echo "ERROR: Could not set BOOT_FLAGS1.KEY_INVALID."
             echo "       Secure boot IS enabled; retry this step manually:"
             echo "       picotool otp set BOOT_FLAGS1.KEY_INVALID 0x$(printf %x $UNUSED)"
@@ -236,7 +212,7 @@ if [[ "$DISABLE_DEBUG" == "true" ]]; then
         echo "⚠️  Burning DEBUG_DISABLE (CRIT1 bit 2)…"
         # CRIT1 is stored with 8-way redundancy (RBIT-8); picotool writes all
         # copies automatically when given the field name.
-        "$PICOTOOL" otp set CRIT1.DEBUG_DISABLE 0x1 || {
+        pt otp set CRIT1.DEBUG_DISABLE 0x1 || {
             echo ""
             echo "ERROR: Could not set CRIT1.DEBUG_DISABLE via picotool."
             exit 1
@@ -248,7 +224,7 @@ fi
 # ── verify OTP ───────────────────────────────────────────────────────────────
 echo ""
 echo "Reading back OTP to verify…"
-"$PICOTOOL" otp get CRIT1.SECURE_BOOT_ENABLE CRIT1.DEBUG_DISABLE \
+pt otp get CRIT1.SECURE_BOOT_ENABLE CRIT1.DEBUG_DISABLE \
     BOOT_FLAGS1.KEY_VALID BOOT_FLAGS1.KEY_INVALID 2>&1 || true
 
 # ── summary ──────────────────────────────────────────────────────────────────

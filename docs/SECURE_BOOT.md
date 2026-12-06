@@ -42,6 +42,12 @@ there automatically.
 Every OTP step needs the device in **BOOTSEL** mode: hold BOOTSEL, plug in
 USB, release BOOTSEL. The scripts check this before writing anything.
 
+The scripts address exactly one RP2350 in BOOTSEL (USB `2e8a:000f`) by bus
+and address, so other Raspberry Pi devices on USB cannot be hit by mistake.
+They refuse to run if several RP2350s are in BOOTSEL. On systems without
+Linux sysfs, or to choose a device yourself, set `PICOTOOL_BUS` and
+`PICOTOOL_ADDRESS` (see `lsusb`).
+
 ---
 
 ## Production Order (per device)
@@ -263,6 +269,7 @@ scripts/
     flash_signed.sh       Flash dist/rusty_rpf_key_stick-signed.elf (SWD or --bootsel)
     provision_otp.sh      Boot key hash, secure boot, debug disable (irreversible)
     lock_key_page.sh      Permanent lock of the master-key OTP page (irreversible)
+    picotool_common.sh    Shared helpers: find picotool, select the BOOTSEL device
 keys/                     .gitignored — private key lives here
 dist/                     .gitignored — signed ELFs and OTP JSON
 ```

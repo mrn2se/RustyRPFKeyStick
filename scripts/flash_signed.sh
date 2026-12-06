@@ -60,14 +60,12 @@ if [[ -f "$SIGNED_ELF.sha256" ]]; then
 fi
 
 if [[ "$USE_BOOTSEL" == "true" ]]; then
-    PICOTOOL=$(command -v picotool || find "$HOME/.pico-sdk/picotool" -name picotool -type f 2>/dev/null | sort -rV | head -1)
-    if [[ -z "$PICOTOOL" ]]; then
-        echo "ERROR: picotool not found."
-        exit 1
-    fi
+    # shellcheck source=scripts/picotool_common.sh
+    source "$REPO_ROOT/scripts/picotool_common.sh"
+    require_bootsel
     echo ""
     echo "Flashing to RP2350 via USB BOOTSEL…"
-    "$PICOTOOL" load -v -x -t elf "$SIGNED_ELF"
+    pt load -v -x -t elf "$SIGNED_ELF"
     exit 0
 fi
 
