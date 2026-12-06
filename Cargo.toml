@@ -15,26 +15,24 @@ cortex-m-rt = "0.7"
 embedded-hal = "1.0.0"
 defmt = "1"
 defmt-rtt = "1"
-ssd1306 = "0.9"
+ssd1306 = "0.10"
 embedded-graphics = "0.8"
-heapless = "0.8"
-sha2 = { version = "0.10", default-features = false }
-hmac = { version = "0.12", default-features = false }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "ecdh"] }
-aes = { version = "0.8", default-features = false }
-cbc = { version = "0.1", default-features = false }
-aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
-rand_core = { version = "0.6", default-features = false }
-rand_chacha = { version = "0.3", default-features = false }
-ed25519-dalek = { version = "2", default-features = false, features = ["rand_core"] }
+heapless = "0.9"
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh"] }
+aes = { version = "0.9", default-features = false }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes"] }
+rand_core = { version = "0.10", default-features = false }
+rand_chacha = { version = "0.10", default-features = false }
+ed25519-dalek = { version = "3", default-features = false, features = ["rand_core"] }
 # set , features = ["defmt"] for enable debug messages in usb
 usb-device = { version="0.3"} 
-usbd-hid = "0.7"
+usbd-hid = "0.10"
 critical-section = "1.1"
-minicbor = { version = "0.24", default-features = false, features = ["derive"] }
-minicbor-derive = "0.15"
+minicbor = { version = "2", default-features = false }
 arrayvec = { version = "0.7", default-features = false }
-pio = { version = "0.2.1", default-features = false }
+pio = { version = "0.3", default-features = false }
 fugit = "0.3"
 
 [features]
@@ -43,6 +41,9 @@ fugit = "0.3"
 # Intended for development / host-based testing only.
 dev-mode = []
 automatic_user_approval = []
+# User-presence button is a plain push button from GPIO29 to GND (active low)
+# instead of a touch module that drives GPIO29 high when touched.
+button_active_low = []
 client_pin_info = []
 
 [target.'cfg( target_arch = "arm" )'.dependencies]
@@ -53,8 +54,15 @@ panic-probe = { version = "1", features = ["print-defmt"] }
 [profile.dev.package."*"]
 opt-level = 2
 
+# The firmware crate itself also needs some optimisation in debug builds:
+# generic crypto/RNG code (e.g. rand_chacha 0.10's block function) is
+# monomorphized here, and at opt-level 0 it needs >30 KB of stack per call,
+# overflowing Core 1's 64 KB stack.
+[profile.dev]
+opt-level = 1
+
 [target.riscv32imac-unknown-none-elf.dependencies]
-rp235x-hal = { version = "0.3", features = ["rt", "critical-section-impl"] }
+rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }
 
 [target."thumbv8m.main-none-eabihf".dependencies]
-rp235x-hal = { version = "0.3", features = ["rt", "critical-section-impl"] }
+rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }

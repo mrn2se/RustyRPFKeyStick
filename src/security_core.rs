@@ -231,7 +231,11 @@ impl SecurityCore {
                     // flash *before* returning the response so an attacker
                     // cannot cut power between the retry decrement and its
                     // persistence (replay / brute-force hardening).
-                    let is_client_pin_cmd = matches!(cmd, Some(0x06));
+                    // getAssertion (0x02) / getNextAssertion (0x08) advance the
+                    // signature counter.  It must never repeat after a power
+                    // loss (WebAuthn clone detection), so it is persisted
+                    // before the response as well.
+                    let needs_sync_flush = matches!(cmd, Some(0x06) | Some(0x02) | Some(0x08));
 
                     // Process CTAP request (first attempt, UP = false)
                     let current_time = self.timer.get_counter();
@@ -280,14 +284,15 @@ impl SecurityCore {
                         warn!("Core 1: Failed to write CTAP response to buffer");
                         self.sio.fifo.write_blocking(MSG_RESP_ERROR);
                     } else {
-                        // For client_pin: flush pin-retry / PIN-hash changes to flash
-                        // *before* signalling Core 0 so that the durable state is
+                        // For clientPIN and assertions: flush pin-retry / PIN-hash
+                        // and signature-counter changes to flash *before*
+                        // signalling Core 0 so that the durable state is
                         // consistent with the response the client receives.
                         // Core 0 handles MSG_CMD_WRITE_FLASH in its own tick loop
                         // even while waiting for MSG_RESP_CTAP_READY, so the
                         // interleaving is safe.
-                        if is_client_pin_cmd && self.storage.is_dirty() {
-                            debug!("Core 1: Synchronously flushing PIN state before CTAP response");
+                        if needs_sync_flush && self.storage.is_dirty() {
+                            debug!("Core 1: Synchronously flushing state before CTAP response");
                             let (buffer, slot) = self.storage.prepare_flash_write();
                             critical_section::with(|cs| {
                                 FLASH_WRITE_BUFFER
@@ -302,7 +307,7 @@ impl SecurityCore {
                             if deferred.is_some() {
                                 self.deferred_fifo_msg = deferred;
                             }
-                            debug!("Core 1: PIN-state flush complete");
+                            debug!("Core 1: Synchronous flush complete");
                         }
 
                         // Send response ready signal via FIFO

@@ -93,6 +93,9 @@ cargo build --release --features dev-mode
 # Automated-testing build that bypasses physical approval
 cargo build --release --features automatic_user_approval
 
+# Plain push button from GPIO29 to GND (or GPIO27) instead of a touch module
+cargo build --release --features button_active_low
+
 # Custom USB VID/PID (hex values, no 0x prefix)
 USB_VID=1209 USB_PID=0009 cargo build --release
 ```

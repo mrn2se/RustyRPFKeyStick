@@ -1,0 +1,110 @@
+# shellcheck shell=bash
+# =============================================================================
+# picotool_common.sh — shared picotool helpers for the provisioning scripts
+# =============================================================================
+#
+# Sourced by provision_otp.sh, lock_key_page.sh and flash_signed.sh.
+#
+# OTP writes are irreversible, so every picotool call that talks to a device
+# targets exactly one RP2350 in BOOTSEL mode (USB 2e8a:000f) by bus and
+# address.  Without this, picotool picks a device on its own and fails or
+# misbehaves when other Raspberry Pi devices (another Pico, a debug probe
+# with a reset interface, an RP2040 in BOOTSEL) are on USB.
+#
+# On Linux the device is found through sysfs.  Elsewhere, or to override the
+# choice, set PICOTOOL_BUS and PICOTOOL_ADDRESS (see `lsusb`).
+# =============================================================================
+
+RP2350_BOOTSEL_VID=2e8a
+RP2350_BOOTSEL_PID=000f
+
+# Print the path of picotool (PATH first, then the Pico VS Code extension).
+find_picotool() {
+    if command -v picotool &>/dev/null; then
+        command -v picotool
+        return
+    fi
+    local dir="$HOME/.pico-sdk/picotool"
+    if [[ -d "$dir" ]]; then
+        find "$dir" -name picotool -type f 2>/dev/null | sort -rV | head -1
+    fi
+}
+
+PICOTOOL=${PICOTOOL:-$(find_picotool)}
+if [[ -z "$PICOTOOL" ]]; then
+    echo "ERROR: picotool not found.  See scripts/seal_firmware.sh for install instructions."
+    exit 1
+fi
+
+# Device-selection arguments for picotool, set by select_rp2350.
+PT_DEV=()
+
+# Find the RP2350 in BOOTSEL mode and fill PT_DEV.
+# Returns 1 if none is found, 2 (with a message on stderr) if several are.
+select_rp2350() {
+    PT_DEV=()
+    if [[ -n "${PICOTOOL_BUS:-}" || -n "${PICOTOOL_ADDRESS:-}" ]]; then
+        if [[ -z "${PICOTOOL_BUS:-}" || -z "${PICOTOOL_ADDRESS:-}" ]]; then
+            echo "ERROR: set both PICOTOOL_BUS and PICOTOOL_ADDRESS." >&2
+            return 2
+        fi
+        PT_DEV=(--bus "$PICOTOOL_BUS" --address "$PICOTOOL_ADDRESS")
+        return 0
+    fi
+
+    if [[ ! -d /sys/bus/usb/devices ]]; then
+        # No sysfs (e.g. macOS): leave the choice to picotool, which refuses
+        # to act when several devices match.
+        return 0
+    fi
+
+    local found=() d
+    for d in /sys/bus/usb/devices/*; do
+        [[ -f "$d/idVendor" && -f "$d/idProduct" ]] || continue
+        [[ "$(<"$d/idVendor")" == "$RP2350_BOOTSEL_VID" ]] || continue
+        [[ "$(<"$d/idProduct")" == "$RP2350_BOOTSEL_PID" ]] || continue
+        found+=("$(<"$d/busnum") $(<"$d/devnum") ${d##*/}")
+    done
+
+    if (( ${#found[@]} == 0 )); then
+        return 1
+    fi
+    if (( ${#found[@]} > 1 )); then
+        echo "ERROR: ${#found[@]} RP2350 devices in BOOTSEL mode found:" >&2
+        printf '         bus %s address %s (port %s)\n' ${found[*]} >&2
+        echo "       Unplug the others, or set PICOTOOL_BUS and PICOTOOL_ADDRESS." >&2
+        return 2
+    fi
+
+    local bus addr
+    read -r bus addr _ <<< "${found[0]}"
+    PT_DEV=(--bus "$bus" --address "$addr")
+}
+
+# Run picotool against the selected device:  pt <command…> [args…]
+# `otp get` takes selectors after the device selection; every other command
+# takes the device selection last.
+pt() {
+    if [[ "${1:-}" == "otp" && "${2:-}" == "get" ]]; then
+        "$PICOTOOL" otp get "${PT_DEV[@]}" "${@:3}"
+    else
+        "$PICOTOOL" "$@" "${PT_DEV[@]}"
+    fi
+}
+
+# Exit unless exactly one RP2350 in BOOTSEL mode is reachable.
+require_bootsel() {
+    local rc=0
+    select_rp2350 || rc=$?
+    if (( rc == 2 )); then
+        exit 1
+    fi
+    if (( rc != 0 )) || ! pt info >/dev/null 2>&1; then
+        echo "ERROR: No RP2350 in BOOTSEL mode found."
+        echo "       Hold BOOTSEL, plug in USB, release BOOTSEL, then retry."
+        exit 1
+    fi
+    if (( ${#PT_DEV[@]} )); then
+        echo "Target: RP2350 BOOTSEL device ${PT_DEV[*]}"
+    fi
+}

@@ -15,7 +15,7 @@ use ssd1306::{I2CDisplayInterface, Ssd1306, prelude::*};
 
 use hal::pac;
 use hal::pio::{PIOBuilder, PIOExt, PinDir, SM0, ShiftDirection, Tx};
-use pio::{Program, SideSet, Wrap};
+use pio::{PioVersion, Program, SideSet, Wrap};
 use rp235x_hal as hal;
 use rp235x_hal::clocks::Clock;
 
@@ -74,6 +74,8 @@ fn ws2812_program() -> Program<32> {
             target: 0,
         },
         side_set: SideSet::new(false, 1, false),
+        // Uses no RP2350-only PIO instructions.
+        version: PioVersion::V0,
     }
 }
 
@@ -217,8 +219,14 @@ impl Ui {
     }
 
     pub fn is_user_present(&mut self) -> bool {
-        // Button is active high
-        self.button.is_high().unwrap_or(false)
+        if cfg!(feature = "button_active_low") {
+            // Plain push button from GPIO29 to GND (or GPIO27, held low):
+            // the pull-up keeps the pin high until the button is pressed.
+            self.button.is_low().unwrap_or(false)
+        } else {
+            // Touch module on GPIO27-29 drives its output high when touched.
+            self.button.is_high().unwrap_or(false)
+        }
     }
 
     pub fn set_led_idle(&mut self) {

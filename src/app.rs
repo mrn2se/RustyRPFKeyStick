@@ -778,7 +778,7 @@ impl App {
             CTAP2_ERR_PIN_AUTH_ERR => message.push_str("PIN auth err"),
             CTAP2_ERR_PIN_REQUIRED => message.push_str("PIN required"),
             CTAP2_ERR_CANCELLED => message.push_str("Cancelled"),
-            CTAP2_ERR_TIMEOUT => message.push_str("Timeout"),
+            CTAP2_ERR_USER_ACTION_TIMEOUT => message.push_str("Timeout"),
             CTAP2_ERR_UP_REQUIRED => message.push_str("UP required"),
             CTAP2_ERR_INVALID_OPTION => message.push_str("Invalid opt"),
             CTAP2_ERR_NOT_ALLOWED => message.push_str("Not allowed"),

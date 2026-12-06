@@ -25,7 +25,7 @@
 //! - ❌ Resident keys not supported - WebAuthn §6.2.2
 
 use aes::Aes256;
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use defmt::*;
 use ed25519_dalek::{
     Signature as Ed25519Signature, SigningKey as Ed25519SigningKey,
@@ -38,10 +38,9 @@ use minicbor::data::Type;
 
 use p256::ecdh::diffie_hellman;
 use p256::ecdsa::{Signature, SigningKey, VerifyingKey, signature::Signer};
-use p256::elliptic_curve::sec1::FromEncodedPoint;
-use p256::{EncodedPoint, PublicKey, SecretKey};
-use rand_chacha::ChaCha20Rng;
-use rand_core::SeedableRng;
+use p256::elliptic_curve::Generate;
+use p256::elliptic_curve::sec1::FromSec1Point;
+use p256::{PublicKey, Sec1Point, SecretKey};
 use sha2::{Digest, Sha256};
 
 use crate::cbor::CborWriter;
@@ -58,8 +57,7 @@ pub const CTAP2_ERR_DENIED: u8 = 0x27;
 pub const CTAP2_ERR_PIN_AUTH_ERR: u8 = 0x33;
 pub const CTAP2_ERR_PIN_REQUIRED: u8 = 0x36;
 pub const CTAP2_ERR_CANCELLED: u8 = 0x2D;
-pub const CTAP2_ERR_TIMEOUT: u8 = 0x5B;
-pub const CTAP2_ERR_UP_REQUIRED: u8 = 0x28;
+pub const CTAP2_ERR_UP_REQUIRED: u8 = 0x3B;
 pub const CTAP2_ERR_INVALID_OPTION: u8 = 0x2C;
 
 pub const CTAP2_ERR_INVALID_COMMAND: u8 = 0x01;
@@ -69,7 +67,7 @@ pub const CTAP2_ERR_INVALID_LENGTH: u8 = 0x03;
 pub const CTAP2_ERR_CBOR_UNEXPECTED_TYPE: u8 = 0x11;
 #[allow(dead_code)]
 pub const CTAP2_ERR_MISSING_PARAMETER: u8 = 0x14;
-pub const CTAP2_ERR_KEY_STORE_FULL: u8 = 0x17;
+pub const CTAP2_ERR_KEY_STORE_FULL: u8 = 0x28;
 pub const CTAP2_ERR_CREDENTIAL_EXCLUDED: u8 = 0x19;
 #[allow(dead_code)]
 pub const CTAP2_ERR_OPERATION_DENIED: u8 = 0x27;
@@ -79,7 +77,7 @@ pub const CTAP2_ERR_PIN_BLOCKED: u8 = 0x32;
 pub const CTAP2_ERR_PIN_AUTH_INVALID: u8 = 0x33;
 pub const CTAP2_ERR_PIN_NOT_SET: u8 = 0x35;
 pub const CTAP2_ERR_PIN_POLICY_VIOLATION: u8 = 0x37;
-pub const CTAP2_ERR_USER_ACTION_TIMEOUT: u8 = 0x5B;
+pub const CTAP2_ERR_USER_ACTION_TIMEOUT: u8 = 0x2F;
 pub const CTAP2_ERR_NOT_ALLOWED: u8 = 0x30;
 pub const CTAP2_ERR_KEEPALIVE_CANCEL: u8 = 0x2D;
 #[allow(dead_code)]
@@ -650,10 +648,9 @@ impl Ctap {
             }
             0x02 => {
                 // getKeyAgreement
-                let mut seed = [0u8; 32];
-                rng.fill(&mut seed).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-                let mut local_rng = ChaCha20Rng::from_seed(seed);
-                let secret = SecretKey::random(&mut local_rng);
+                // Ephemeral key straight from the device CSPRNG (TRNG-seeded).
+                let secret =
+                    SecretKey::try_generate_from_rng(rng).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
                 let public = secret.public_key();
                 let mut out = Vec::<u8, 512>::new();
                 out.push_map_start(1).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
@@ -1375,8 +1372,8 @@ fn parse_cose_key(decoder: &mut Decoder<'_>) -> Option<PublicKey> {
     buf[0] = 0x04;
     buf[1..33].copy_from_slice(&x);
     buf[33..65].copy_from_slice(&y);
-    let point = EncodedPoint::from_bytes(&buf).ok()?;
-    PublicKey::from_encoded_point(&point).into()
+    let point = Sec1Point::from_bytes(&buf).ok()?;
+    PublicKey::from_sec1_point(&point).into()
 }
 
 fn parse_rp_id(decoder: &mut Decoder<'_>) -> Option<Vec<u8, 64>> {
@@ -1618,7 +1615,7 @@ fn build_cose_key(
 }
 
 fn build_cose_key_es256(out: &mut impl CborWriter, public_key: &VerifyingKey) -> Result<(), ()> {
-    let point = public_key.to_encoded_point(false);
+    let point = public_key.to_sec1_point(false);
     let zero = [0u8; 32];
     let x = point.x().map(|v| v.as_slice()).unwrap_or(&zero);
     let y = point.y().map(|v| v.as_slice()).unwrap_or(&zero);
@@ -1676,7 +1673,7 @@ fn derive_shared_secret(storage: &mut Storage, peer: &PublicKey) -> Result<[u8; 
 }
 
 fn hmac_sha256_first_16(key: &[u8; 32], data: &[u8]) -> [u8; 16] {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC key length");
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(key).expect("HMAC key length");
     mac.update(data);
     let result = mac.finalize().into_bytes();
     let mut out = [0u8; 16];
@@ -1688,13 +1685,14 @@ fn aes256_cbc_encrypt(key: &[u8; 32], data: &mut [u8]) -> Result<(), ()> {
     if data.len() % 16 != 0 {
         return Err(());
     }
-    let cipher = Aes256::new(GenericArray::from_slice(key));
+    let cipher = Aes256::new(&(*key).into());
     let mut prev = [0u8; 16];
     for chunk in data.chunks_exact_mut(16) {
         for i in 0..16 {
             chunk[i] ^= prev[i];
         }
-        let mut block = GenericArray::clone_from_slice(chunk);
+        let mut block = aes::Block::default();
+        block.copy_from_slice(chunk);
         cipher.encrypt_block(&mut block);
         chunk.copy_from_slice(&block);
         prev.copy_from_slice(chunk);
@@ -1706,12 +1704,13 @@ fn aes256_cbc_decrypt(key: &[u8; 32], data: &mut [u8]) -> Result<(), ()> {
     if data.len() % 16 != 0 {
         return Err(());
     }
-    let cipher = Aes256::new(GenericArray::from_slice(key));
+    let cipher = Aes256::new(&(*key).into());
     let mut prev = [0u8; 16];
     for chunk in data.chunks_exact_mut(16) {
         let mut cur = [0u8; 16];
         cur.copy_from_slice(chunk);
-        let mut block = GenericArray::clone_from_slice(chunk);
+        let mut block = aes::Block::default();
+        block.copy_from_slice(chunk);
         cipher.decrypt_block(&mut block);
         for i in 0..16 {
             block[i] ^= prev[i];

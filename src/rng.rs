@@ -1,15 +1,21 @@
 //! RNG provider using RP2350 TRNG + ChaCha20 CSPRNG.
 
-use core::num::NonZeroU32;
-
 use rand_chacha::ChaCha20Rng;
-use rand_core::{RngCore, SeedableRng};
+use rand_core::{Rng, SeedableRng, TryCryptoRng, TryRng};
 use rp235x_hal as hal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RngError {
     Unavailable,
 }
+
+impl core::fmt::Display for RngError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("TRNG unavailable")
+    }
+}
+
+impl core::error::Error for RngError {}
 
 pub struct RngProvider {
     csprng: ChaCha20Rng,
@@ -99,28 +105,28 @@ impl RngProvider {
     }
 }
 
-impl RngCore for RngProvider {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for RngProvider {
+    type Error = RngError;
+
+    fn try_next_u32(&mut self) -> Result<u32, RngError> {
         let mut buf = [0u8; 4];
-        let _ = self.fill(&mut buf);
-        u32::from_le_bytes(buf)
+        self.fill(&mut buf)?;
+        Ok(u32::from_le_bytes(buf))
     }
 
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, RngError> {
         let mut buf = [0u8; 8];
-        let _ = self.fill(&mut buf);
-        u64::from_le_bytes(buf)
+        self.fill(&mut buf)?;
+        Ok(u64::from_le_bytes(buf))
     }
 
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let _ = self.fill(dest);
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError> {
         self.fill(dest)
-            .map_err(|_| rand_core::Error::from(NonZeroU32::new(1).unwrap()))
     }
 }
+
+// Output comes from a ChaCha20 CSPRNG seeded (and periodically reseeded) by the TRNG.
+impl TryCryptoRng for RngProvider {}
 
 fn trng_capture_words(trng: &hal::pac::TRNG) -> Result<[u32; 6], RngError> {
     // Reset RNG block.
