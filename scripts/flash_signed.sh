@@ -55,8 +55,11 @@ echo ""
 # Verify checksum if reference file exists (the .sha256 file stores the
 # bare file name, so check from inside dist/).
 if [[ -f "$SIGNED_ELF.sha256" ]]; then
-    (cd "$DIST_DIR" && sha256sum --check "$(basename "$SIGNED_ELF").sha256") \
-        && echo "✓ Checksum verified"
+    if ! (cd "$DIST_DIR" && sha256sum --check "$(basename "$SIGNED_ELF").sha256"); then
+        echo "ERROR: Checksum mismatch, not flashing.  Run scripts/seal_firmware.sh again."
+        exit 1
+    fi
+    echo "✓ Checksum verified"
 fi
 
 if [[ "$USE_BOOTSEL" == "true" ]]; then
