@@ -212,8 +212,9 @@ sequenceDiagram
 
 ## 7. Unsolicited Flush Request from Core 1
 
-After a `makeCredential` or `authenticatorReset` command Core 1 can signal Core 0
-that storage needs flushing without waiting for an explicit `MSG_CMD_FLUSH`.
+On the first boot there is no saved state yet, so Core 1 asks Core 0 to trigger a
+flush.  Changes made by CTAP commands do not use this message: they are written
+to flash before the response is sent.
 
 ```mermaid
 sequenceDiagram
@@ -222,11 +223,8 @@ sequenceDiagram
     participant FIFO as SIO FIFO
     participant Core1 as Core 1 (security_core.tick)
 
-    Note over Core1: makeCredential completed<br/>storage.is_dirty() == true
-    Core1->>FIFO: write MSG_RESP_CTAP_READY  (response already in buffer)
+    Note over Core1: No valid flash slot found<br/>storage.is_dirty() == true
     Core1->>FIFO: write MSG_REQ_FLUSH_NEEDED
-    Core0->>FIFO: read MSG_RESP_CTAP_READY
-    Core0->>Core0: send CTAP response to host
     Core0->>FIFO: read MSG_REQ_FLUSH_NEEDED
     Core0->>Core0: flush_requested ← true
     Note over Core0: On next tick: sends MSG_CMD_FLUSH<br/>(see Explicit Flush diagram above)

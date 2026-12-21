@@ -256,16 +256,6 @@ impl SecurityCore {
                     // Check if this is a command that might change credential count
                     let cmd = request.get(0).copied();
                     let is_modifying_cmd = matches!(cmd, Some(0x01) | Some(0x07)); // makeCredential or reset
-                    // clientPIN (0x06) always modifies pin_retries (on every
-                    // attempt) or the PIN hash (on setPIN).  We must flush to
-                    // flash *before* returning the response so an attacker
-                    // cannot cut power between the retry decrement and its
-                    // persistence (replay / brute-force hardening).
-                    // getAssertion (0x02) / getNextAssertion (0x08) advance the
-                    // signature counter.  It must never repeat after a power
-                    // loss (WebAuthn clone detection), so it is persisted
-                    // before the response as well.
-                    let needs_sync_flush = matches!(cmd, Some(0x06) | Some(0x02) | Some(0x08));
 
                     // Process CTAP request (first attempt, UP = false)
                     let current_time = self.timer.get_counter();
@@ -309,26 +299,24 @@ impl SecurityCore {
 
                     info!("Core 1: CTAP response ready len={=usize}", response.len());
 
+                    // Save every change before Core 0 may send the response:
+                    // - a new credential must exist once the host was told so,
+                    // - a power cut must not undo a PIN retry decrement,
+                    // - the signature counter must never repeat,
+                    // - a reset must be final.
+                    // Core 0 handles MSG_CMD_WRITE_FLASH in its tick loop
+                    // while it waits for MSG_RESP_CTAP_READY.
+                    if !self.flush_storage() {
+                        error!("Core 1: Could not save state, failing the request");
+                        response.clear();
+                        let _ = response.push(crate::ctap::CTAP2_ERR_OTHER);
+                    }
+
                     // Write response to shared buffer
                     if let Err(_) = SHARED_STATE.ctap_buffer.write_response(response.as_slice()) {
                         warn!("Core 1: Failed to write CTAP response to buffer");
                         self.sio.fifo.write_blocking(MSG_RESP_ERROR);
                     } else {
-                        // For clientPIN and assertions: flush pin-retry / PIN-hash
-                        // and signature-counter changes to flash *before*
-                        // signalling Core 0 so that the durable state is
-                        // consistent with the response the client receives.
-                        // Core 0 handles MSG_CMD_WRITE_FLASH in its own tick loop
-                        // even while waiting for MSG_RESP_CTAP_READY, so the
-                        // interleaving is safe.
-                        if needs_sync_flush && self.storage.is_dirty() {
-                            debug!("Core 1: Synchronously flushing state before CTAP response");
-                            if !self.flush_storage() {
-                                warn!("Core 1: Synchronous flush failed");
-                            }
-                            debug!("Core 1: Synchronous flush complete");
-                        }
-
                         // Send response ready signal via FIFO
                         self.sio.fifo.write_blocking(MSG_RESP_CTAP_READY);
 
@@ -343,12 +331,6 @@ impl SecurityCore {
                             "Core 1: Updated credential count to {=usize} for cmd {=?}",
                             count, cmd
                         );
-
-                        // Request flush if storage is now dirty
-                        if self.storage.is_dirty() {
-                            debug!("Core 1: Requesting flush from Core 0");
-                            self.sio.fifo.write_blocking(MSG_REQ_FLUSH_NEEDED);
-                        }
                     }
                 }
                 MSG_CMD_GET_COUNT => {

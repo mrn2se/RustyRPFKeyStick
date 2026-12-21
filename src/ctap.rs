@@ -610,9 +610,7 @@ impl Ctap {
         // The CTAP spec requires a 10-second window after power-up for reset
         info!("CTAP: Performing authenticator reset");
         storage.reset_all().map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-        // DO NOT flush immediately here - Core 1 cannot write to flash while Core 0 is executing from it!
-        // The reset state is marked dirty and will be persisted by the periodic flush from Core 0.
-        // The application layer should call MSG_CMD_FLUSH via Core 0 after reset if immediate persistence is needed.
+        // The security core writes the change to flash before it sends the response.
         info!(
             "CTAP: Reset completed (marked dirty for flush), credential_count={}",
             storage.credential_count()

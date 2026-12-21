@@ -430,7 +430,7 @@ CTAPHID channels should timeout after inactivity. Stateful operations have 30-se
 - ✅ Credentials survive power cycles
 - ✅ Sign counter persisted
 - ✅ PIN state persisted
-- ✅ Automatic flush after idle USB activity
+- ✅ Changes are written to flash before the response is sent
 
 **Impact:**  
 - ✅ Fully functional as real authenticator

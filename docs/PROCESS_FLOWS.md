@@ -100,7 +100,7 @@ flowchart TD
     Deny --> N
     M -- No --> N[Write response to CtapBuffer\nFIFO: MSG_RESP_CTAP_READY]
     N --> O{Storage\ndirty?}
-    O -- Yes --> P[FIFO: MSG_REQ_FLUSH_NEEDED]
+    O -- Yes --> P[Write state to flash via Core 0,\nthen send the response]
     O -- No --> Q([done])
     P --> Q
 ```
@@ -218,7 +218,7 @@ flowchart TD
     D --> E[storage.clear_pin]
     E --> F[storage.is_dirty = true]
     F --> G[Return CTAP2_OK]
-    G --> H([Done — flush will be\ntriggered by Core 0])
+    G --> H([Core 1 writes both flash slots\nbefore returning the response])
 ```
 
 ---

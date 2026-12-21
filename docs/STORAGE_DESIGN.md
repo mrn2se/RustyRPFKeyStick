@@ -144,18 +144,20 @@ Each credential is individually encrypted:
 
 ## Flush Strategy
 
-### Automatic Flush Triggers
-1. **Idle Timer** (Core 0): After 100ms of USB inactivity
-2. **Reset Command**: Explicit authenticator reset
-3. **Application Request**: Manual flush via FIFO command
+### Flush Triggers
+1. **Every CTAP command that changes state**: Core 1 saves the change before the
+   response is sent, so what the host was told survives a power loss.
+2. **First boot**: Core 1 requests a flush (`MSG_REQ_FLUSH_NEEDED`) to create the
+   initial state; Core 0 triggers it after 100 ms without USB activity.
+
+`dev-mode` builds never write to flash.
 
 ### Flush Process
 
 Flushing is a two-core operation:
 
-1. Core 0 sends `MSG_CMD_FLUSH` (idle timer) or Core 1 sends `MSG_REQ_FLUSH_NEEDED`
-   (after a write command).
-2. When Core 1 receives `MSG_CMD_FLUSH` it calls `storage.prepare_flash_write()` —
+1. Core 1 finds unsaved changes after a CTAP command, or receives `MSG_CMD_FLUSH`.
+2. Core 1 calls `storage.prepare_flash_write()` —
    this serialises, encrypts, and places the state into `FLASH_WRITE_BUFFER` (shared
    RAM), increments `persist_counter`, and selects the target slot.
 3. Core 1 sets `FLASH_WRITE_PENDING = true` and sends `MSG_CMD_WRITE_FLASH` to Core 0,
@@ -164,7 +166,7 @@ Flushing is a two-core operation:
    sector, then sends `MSG_RESP_FLASH_WRITTEN` back to Core 1.
 5. Core 1 wakes, calls `storage.mark_persisted()` (clears the dirty flag; after a
    reset only once both slots have been overwritten), then sends
-   `MSG_RESP_FLUSHED` to Core 0.
+   the CTAP response or `MSG_RESP_FLUSHED` to Core 0.
 
 ## Multicore Coordination
 
