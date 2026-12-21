@@ -7,7 +7,8 @@ use heapless::Vec;
 pub const REPORT_SIZE: usize = 64;
 pub const INIT_DATA_SIZE: usize = 57;
 pub const CONT_DATA_SIZE: usize = 59;
-pub const MAX_RESPONSE_FRAMES: usize = 10;
+/// One init packet plus the continuation packets for a 1024-byte message.
+pub const MAX_RESPONSE_FRAMES: usize = 1 + (1024 - INIT_DATA_SIZE).div_ceil(CONT_DATA_SIZE);
 
 pub const CMD_PING: u8 = 0x01;
 pub const CMD_MSG: u8 = 0x03;

@@ -9,15 +9,15 @@ use crate::ctap::*;
 use crate::ctaphid::{
     CMD_CANCEL, CMD_CBOR, CMD_INIT, CMD_MSG, CMD_PING, CMD_WINK, CtapHidAssembler,
     ERR_CHANNEL_BUSY, ERR_INVALID_CMD, ERR_OTHER, KEEPALIVE_STATUS_PROCESSING,
-    KEEPALIVE_STATUS_UP_NEEDED, build_error_response, build_init_response,
+    KEEPALIVE_STATUS_UP_NEEDED, MAX_RESPONSE_FRAMES, build_error_response, build_init_response,
     build_keepalive_response, build_response_packets, parse_packet,
 };
 use crate::multicore::{
-    FLASH_WRITE_BUFFER, FLASH_WRITE_PENDING, FLASH_WRITE_SLOT, MSG_CMD_FLUSH, MSG_CMD_GET_COUNT,
-    MSG_CMD_PROCESS_CTAP, MSG_CMD_WRITE_FLASH, MSG_DATA_MASK, MSG_REQ_FLUSH_NEEDED,
-    MSG_REQ_USER_PRESENCE, MSG_RESP_COUNT, MSG_RESP_CTAP_READY, MSG_RESP_ERROR,
-    MSG_RESP_FLASH_WRITTEN, MSG_RESP_FLUSHED, MSG_RESP_USER_ABSENT, MSG_RESP_USER_PRESENT,
-    MSG_TYPE_MASK, SHARED_STATE, startup_error,
+    FLASH_WRITE_BUFFER, FLASH_WRITE_PENDING, FLASH_WRITE_SLOT, MAX_SHARED_BUFFER, MSG_CMD_FLUSH,
+    MSG_CMD_GET_COUNT, MSG_CMD_PROCESS_CTAP, MSG_CMD_WRITE_FLASH, MSG_DATA_MASK,
+    MSG_REQ_FLUSH_NEEDED, MSG_REQ_USER_PRESENCE, MSG_RESP_COUNT, MSG_RESP_CTAP_READY,
+    MSG_RESP_ERROR, MSG_RESP_FLASH_WRITTEN, MSG_RESP_FLUSHED, MSG_RESP_USER_ABSENT,
+    MSG_RESP_USER_PRESENT, MSG_TYPE_MASK, SHARED_STATE, startup_error,
 };
 use crate::ui::Ui;
 use crate::usb_ctap::UsbCtap;
@@ -31,7 +31,7 @@ use usb_device::UsbError;
 pub struct App {
     ui: Ui,
     usb: UsbCtap,
-    ctaphid: CtapHidAssembler<1024>,
+    ctaphid: CtapHidAssembler<MAX_SHARED_BUFFER>,
     timer: hal::Timer<hal::timer::CopyableTimer0>,
     sio: hal::sio::Sio,
     next_cid: u32,
@@ -41,7 +41,7 @@ pub struct App {
     error_deadline: Option<Instant>,
     error_message: heapless::String<32>,
     last_usb_activity: Instant,
-    tx_queue: Vec<[u8; 64], 16>,
+    tx_queue: Vec<[u8; 64], { 2 * MAX_RESPONSE_FRAMES }>,
     credential_count: usize,
     flush_requested: bool,
     flush_in_progress: bool,
@@ -727,14 +727,6 @@ impl App {
             cid,
             data.len()
         );
-        let mut data_vec = Vec::<u8, 512>::new();
-        if data_vec.extend_from_slice(data).is_err() {
-            warn!("CTAP request too large");
-            let (resp, _) = build_error_response(cid, ERR_INVALID_CMD);
-            self.enqueue_report(resp);
-            return;
-        }
-
         // Write request data to shared buffer
         if let Err(_) = SHARED_STATE.ctap_buffer.write_request(cid, data) {
             warn!("Failed to write CTAP request to shared buffer");

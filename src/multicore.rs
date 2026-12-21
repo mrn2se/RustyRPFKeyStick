@@ -10,8 +10,8 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use critical_section::Mutex;
 use heapless::Vec;
 
-/// Maximum size for shared buffer
-pub const MAX_SHARED_BUFFER: usize = 512;
+/// Maximum size of a CTAP request or response.  Advertised as `maxMsgSize`.
+pub const MAX_SHARED_BUFFER: usize = 1024;
 
 // FIFO Message Protocol:
 // Messages are u32 values encoded as follows:
