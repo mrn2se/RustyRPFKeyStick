@@ -100,9 +100,8 @@ impl App {
     ///
     /// Peripheral distribution:
     /// - Core 0 (App): USB, USB_DPRAM, TIMER0, IO_BANK0, PADS_BANK0, I2C1, PIO0,
-    ///   WATCHDOG, XOSC, CLOCKS, PLL_SYS, PLL_USB, SIO (for GPIO)
+    ///   WATCHDOG, XOSC, CLOCKS, PLL_SYS, PLL_USB, SIO (for GPIO), RESETS
     /// - Core 1 (SecurityCore): TRNG
-    /// - Shared during init only: RESETS
     ///
     /// This is safe because each peripheral is accessed by only one core.
     pub fn init(

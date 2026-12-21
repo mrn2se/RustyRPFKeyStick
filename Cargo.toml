@@ -42,7 +42,6 @@ automatic_user_approval = []
 # touch module that drives its output high when touched.  Same as building
 # with BUTTON_ACTIVE=low; see "Button wiring" in README.md for the pins.
 button_active_low = []
-client_pin_info = []
 
 [target.'cfg( target_arch = "arm" )'.dependencies]
 panic-probe = { version = "1", features = ["print-defmt"] }

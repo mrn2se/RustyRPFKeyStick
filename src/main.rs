@@ -16,7 +16,6 @@
 use core::arch::asm;
 use defmt::*;
 use defmt_rtt as _;
-use minicbor::decode::info;
 use panic_probe as _;
 
 // Alias for our HAL crate - RP2350 only
@@ -55,8 +54,6 @@ fn core0_main(mut app: app::App) -> ! {
         loop_count = loop_count.wrapping_add(1);
         if loop_count % 10000 == 0 {
             debug!("Core 0: main loop iteration {}", loop_count / 10000);
-            // Simulate gradual stack consumption for testing
-            // recursive_function(loop_count / 100000); // Adjust depth for testing
         }
         app.tick();
     }
@@ -171,40 +168,6 @@ fn main() -> ! {
     info!("Core 0: Entering main loop - ready for USB CTAPHID requests");
     info!("Core 0: About to start infinite loop");
     core0_main(app);
-}
-
-// test function to test buffer overflow and stack limit - not called in normal operation
-fn recursive_function(depth: u32) {
-    if depth > 1000 {
-        return; // Prevent infinite recursion in this test function
-    }
-
-    if depth == 0 {
-        struct Foo {}
-        let _z = Foo {};
-        let x = 42;
-        let ptr = &x as *const i32;
-
-        // print raw address of the array for debugging
-        debug!("Stack array allocated at: {=usize:x}", ptr as usize);
-        // Fill the array to prevent optimization
-        return;
-    }
-
-    let mut somarray = [0u8; 1024]; // Allocate 1KB on the stack
-    // Fill the array to prevent optimization
-    for i in 0..somarray.len() {
-        somarray[i] = (i % 256) as u8;
-    }
-    // mark the array as used to prevent optimization
-    core::hint::black_box(&somarray);
-
-    // some nops to consume stack without optimizing away
-    unsafe {
-        asm!("nop");
-    }
-
-    recursive_function(depth - 1);
 }
 
 // take memory between __stack_core0_start and __stack_core0_end for stack usage
