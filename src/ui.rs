@@ -35,12 +35,53 @@ pub type DisplayType = Ssd1306<
     ssd1306::mode::BufferedGraphicsMode<DisplaySize128x64>,
 >;
 
-/// Button input pin type
+/// Button wiring, chosen at build time (see `button_config` in build.rs).
+mod button_config {
+    use rp235x_hal as hal;
+    include!(concat!(env!("OUT_DIR"), "/button_config.rs"));
+}
+use button_config::*;
+
+/// Button input pin type.  The GPIO number is a build-time setting, so the
+/// pin is a dynamic one.
 pub type ButtonType = hal::gpio::Pin<
-    hal::gpio::bank0::Gpio29,
+    hal::gpio::DynPinId,
     hal::gpio::FunctionSio<hal::gpio::SioInput>,
-    hal::gpio::PullUp,
+    hal::gpio::DynPullType,
 >;
+
+/// Take ownership of a bank 0 GPIO by number.
+///
+/// # Safety
+/// No other handle to this GPIO may exist.  `Ui::init` guarantees this: it
+/// drops every typed `Pins` handle except the display and LED pins before
+/// calling this, and build.rs rejects button GPIOs that overlap with each
+/// other or with the display and LED pins.
+unsafe fn take_gpio(
+    num: u8,
+) -> hal::gpio::Pin<hal::gpio::DynPinId, hal::gpio::DynFunction, hal::gpio::DynPullType> {
+    unsafe {
+        hal::gpio::new_pin(hal::gpio::DynPinId {
+            bank: hal::gpio::DynBankId::Bank0,
+            num,
+        })
+    }
+}
+
+/// Drive a button supply GPIO to a fixed level.
+fn drive_gpio(num: u8, high: bool) {
+    // Safety: see `take_gpio`.
+    let pin = unsafe { take_gpio(num) };
+    let mut out = pin
+        .try_into_function::<hal::gpio::FunctionSioOutput>()
+        .ok()
+        .expect("SIO is valid on every bank 0 GPIO");
+    if high {
+        out.set_high().unwrap();
+    } else {
+        out.set_low().unwrap();
+    }
+}
 
 pub struct Ui {
     display: DisplayType,
@@ -138,17 +179,27 @@ impl Ui {
         pac_resets: &mut hal::pac::RESETS,
         clocks: &hal::clocks::ClocksManager,
     ) -> Self {
+        // Keep only the typed pins used below; the other handles are dropped
+        // here so the button GPIOs can be taken by number (see `take_gpio`).
+        let (gpio10, gpio11, gpio12, gpio13, gpio16) = {
+            let hal::gpio::Pins {
+                gpio10,
+                gpio11,
+                gpio12,
+                gpio13,
+                gpio16,
+                ..
+            } = pins;
+            (gpio10, gpio11, gpio12, gpio13, gpio16)
+        };
+
         // Configure I2C pins for I2C1
         // SDA = GP10, SCL = GP11
-        let sda_pin = pins
-            .gpio10
-            .reconfigure::<hal::gpio::FunctionI2c, hal::gpio::PullUp>();
-        let scl_pin = pins
-            .gpio11
-            .reconfigure::<hal::gpio::FunctionI2c, hal::gpio::PullUp>();
+        let sda_pin = gpio10.reconfigure::<hal::gpio::FunctionI2c, hal::gpio::PullUp>();
+        let scl_pin = gpio11.reconfigure::<hal::gpio::FunctionI2c, hal::gpio::PullUp>();
 
-        let mut display_gnd = pins.gpio13.into_push_pull_output();
-        let mut display_vcc = pins.gpio12.into_push_pull_output();
+        let mut display_gnd = gpio13.into_push_pull_output();
+        let mut display_vcc = gpio12.into_push_pull_output();
         display_gnd.set_low().unwrap(); // Connect GND
         display_vcc.set_high().unwrap(); // Connect VCC
 
@@ -199,13 +250,28 @@ impl Ui {
         display.clear(BinaryColor::Off).unwrap();
         display.flush().unwrap();
 
-        let mut button_gnd = pins.gpio27.into_push_pull_output();
-        let mut button_vcc = pins.gpio28.into_push_pull_output();
-        button_gnd.set_low().unwrap(); // Connect GND
-        button_vcc.set_high().unwrap(); // Connect VCC
-        let button = pins.gpio29.into_pull_up_input();
+        // Optional supply pins for a touch module (or a GND next to the input).
+        if let Some(num) = BUTTON_GND_GPIO {
+            drive_gpio(num, false);
+        }
+        if let Some(num) = BUTTON_VCC_GPIO {
+            drive_gpio(num, true);
+        }
+        // Safety: see `take_gpio`.
+        let mut button = unsafe { take_gpio(BUTTON_GPIO) }
+            .try_into_function::<hal::gpio::FunctionSioInput>()
+            .ok()
+            .expect("SIO is valid on every bank 0 GPIO");
+        button.set_pull_type(BUTTON_PULL);
+        info!(
+            "Button: GPIO{} active-{} gnd={} vcc={}",
+            BUTTON_GPIO,
+            if BUTTON_ACTIVE_LOW { "low" } else { "high" },
+            BUTTON_GND_GPIO,
+            BUTTON_VCC_GPIO
+        );
 
-        let led_pin = pins.gpio16.into_function::<hal::gpio::FunctionPio0>();
+        let led_pin = gpio16.into_function::<hal::gpio::FunctionPio0>();
         let mut led = Ws2812::new(pac_pio0, pac_resets, clocks, led_pin);
         led.write_color(0, 0, 0);
         //led.self_test();
@@ -219,12 +285,13 @@ impl Ui {
     }
 
     pub fn is_user_present(&mut self) -> bool {
-        if cfg!(feature = "button_active_low") {
-            // Plain push button from GPIO29 to GND (or GPIO27, held low):
-            // the pull-up keeps the pin high until the button is pressed.
+        if BUTTON_ACTIVE_LOW {
+            // Plain push button to GND: the pull-up keeps the pin high
+            // until the button is pressed.
             self.button.is_low().unwrap_or(false)
         } else {
-            // Touch module on GPIO27-29 drives its output high when touched.
+            // Touch module (or button to 3V3) drives the pin high when
+            // touched.
             self.button.is_high().unwrap_or(false)
         }
     }

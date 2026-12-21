@@ -83,7 +83,9 @@ Produces:
 - `dist/rusty_rpf_key_stick-signed.elf.sha256` — checksum record
 
 Never use `dev-mode` or `automatic_user_approval` for a production image.
-`button_active_low` only selects the button wiring and is fine.
+`button_active_low` and the `BUTTON_*` build variables (see README) only
+select the button wiring and are fine.  They are part of the signed image,
+so the button pin cannot be changed without flashing a new signed build.
 
 ### Step 3 — Flash, first boot, functional test
 
