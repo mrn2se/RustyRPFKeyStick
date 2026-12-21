@@ -25,19 +25,20 @@ use cortex_m::asm::{sev, wfe};
 /// This function must run from RAM because Core 1 cannot execute from flash
 /// while Core 0 is programming it. Uses WFE for power efficiency.
 ///
-/// Returns any non-flash FIFO message that arrived during the wait so the
-/// caller can re-process it later (e.g. a CTAP request from Core 0).
+/// Returns whether the write succeeded, and any non-flash FIFO message that
+/// arrived during the wait so the caller can re-process it later (e.g. a CTAP request from Core 0).
 #[unsafe(link_section = ".data.ram_func")]
 #[inline(never)]
-fn wait_for_flash_write_completion(sio: &mut hal::sio::Sio, storage: &mut Storage) -> Option<u32> {
+fn wait_for_flash_write_completion(sio: &mut hal::sio::Sio) -> (bool, Option<u32>) {
     // Wait for Core 0 to complete flash write
     // Cannot use defmt logging here as it may require flash access
     let mut deferred: Option<u32> = None;
     loop {
         if let Some(msg) = sio.fifo.read() {
             if msg == MSG_RESP_FLASH_WRITTEN {
-                storage.mark_persisted();
-                return deferred;
+                return (true, deferred);
+            } else if msg == MSG_RESP_ERROR {
+                return (false, deferred);
             } else {
                 // Save the most recent non-flash message so the caller can
                 // re-process it once flash is accessible again.
@@ -188,6 +189,39 @@ impl SecurityCore {
         core
     }
 
+    /// Write unsaved storage state to flash through Core 0 and wait for it.
+    ///
+    /// Returns `false` if the state could not be saved.  Runs from RAM, like
+    /// the wait itself; do not log between requesting the write and its
+    /// completion.
+    #[unsafe(link_section = ".data.ram_func")]
+    #[inline(never)]
+    fn flush_storage(&mut self) -> bool {
+        // A reset takes two writes, one per flash slot.
+        while self.storage.is_dirty() {
+            let Ok((buffer, slot)) = self.storage.prepare_flash_write(&mut self.rng) else {
+                return false;
+            };
+            critical_section::with(|cs| {
+                FLASH_WRITE_BUFFER
+                    .borrow_ref_mut(cs)
+                    .copy_from_slice(&buffer);
+                *FLASH_WRITE_SLOT.borrow_ref_mut(cs) = slot;
+            });
+            FLASH_WRITE_PENDING.store(true, Ordering::Release);
+            self.sio.fifo.write_blocking(MSG_CMD_WRITE_FLASH);
+            let (written, deferred) = wait_for_flash_write_completion(&mut self.sio);
+            if deferred.is_some() {
+                self.deferred_fifo_msg = deferred;
+            }
+            if !written {
+                return false;
+            }
+            self.storage.mark_persisted();
+        }
+        true
+    }
+
     /// Main loop for Core 1 - process security commands via SIO FIFO
     #[unsafe(link_section = ".data.ram_func")]
     #[inline(never)]
@@ -292,19 +326,8 @@ impl SecurityCore {
                         // interleaving is safe.
                         if needs_sync_flush && self.storage.is_dirty() {
                             debug!("Core 1: Synchronously flushing state before CTAP response");
-                            let (buffer, slot) = self.storage.prepare_flash_write();
-                            critical_section::with(|cs| {
-                                FLASH_WRITE_BUFFER
-                                    .borrow_ref_mut(cs)
-                                    .copy_from_slice(&buffer);
-                                *FLASH_WRITE_SLOT.borrow_ref_mut(cs) = slot;
-                            });
-                            FLASH_WRITE_PENDING.store(true, Ordering::Release);
-                            self.sio.fifo.write_blocking(MSG_CMD_WRITE_FLASH);
-                            let deferred =
-                                wait_for_flash_write_completion(&mut self.sio, &mut self.storage);
-                            if deferred.is_some() {
-                                self.deferred_fifo_msg = deferred;
+                            if !self.flush_storage() {
+                                warn!("Core 1: Synchronous flush failed");
                             }
                             debug!("Core 1: Synchronous flush complete");
                         }
@@ -342,31 +365,8 @@ impl SecurityCore {
                 }
                 MSG_CMD_FLUSH => {
                     // Request Core 0 to perform flash write (Architecture Option 1)
-                    if self.storage.is_dirty() {
-                        debug!("Core 1: Preparing flash write request to Core 0");
-
-                        // Serialize storage state to shared buffer
-                        let (buffer, slot) = self.storage.prepare_flash_write();
-
-                        critical_section::with(|cs| {
-                            FLASH_WRITE_BUFFER
-                                .borrow_ref_mut(cs)
-                                .copy_from_slice(&buffer);
-                            *FLASH_WRITE_SLOT.borrow_ref_mut(cs) = slot;
-                        });
-
-                        // Signal Core 0 to write flash
-                        FLASH_WRITE_PENDING.store(true, Ordering::Release);
-                        self.sio.fifo.write_blocking(MSG_CMD_WRITE_FLASH);
-
-                        debug!("Core 1: Waiting for Core 0 to complete flash write");
-                        // Wait in RAM while Core 0 programs flash
-                        let deferred =
-                            wait_for_flash_write_completion(&mut self.sio, &mut self.storage);
-                        if deferred.is_some() {
-                            self.deferred_fifo_msg = deferred;
-                        }
-                        debug!("Core 1: Flash write completed by Core 0");
+                    if !self.flush_storage() {
+                        warn!("Core 1: Flash write failed");
                     }
 
                     self.sio.fifo.write_blocking(MSG_RESP_FLUSHED);

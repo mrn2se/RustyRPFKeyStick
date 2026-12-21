@@ -117,6 +117,9 @@ pub struct Storage {
     token_permissions_rp_id: Option<[u8; 32]>,
     ka_privkey: Option<[u8; 32]>,
     dirty: bool,
+    /// Set by `reset_all`: the other flash slot still holds the old state and
+    /// has to be overwritten too.
+    rewrite_both_slots: bool,
     persist_counter: u32,
 }
 
@@ -170,6 +173,7 @@ impl Storage {
             token_permissions_rp_id: None,
             ka_privkey: None,
             dirty: false,
+            rewrite_both_slots: false,
             persist_counter: 0,
         }
     }
@@ -425,9 +429,12 @@ impl Storage {
         self.pin_hash = None;
         self.pin_retries = 8;
         self.pin_token = [0u8; 32];
+        self.invalidate_pin_token();
         self.ka_privkey = None;
         self.dirty = true;
-        self.persist_counter = 0;
+        // persist_counter keeps counting: boot picks the slot with the highest
+        // counter, so restarting it would bring the old state back.
+        self.rewrite_both_slots = true;
         // Note: device_key is NOT reset — it comes from OTP and is permanent.
         Ok(())
     }
@@ -439,20 +446,36 @@ impl Storage {
 
     /// Prepare serialized flash data for Core 0 to write
     /// Returns (buffer, slot_number)
-    pub fn prepare_flash_write(&mut self) -> ([u8; FLASH_STATE_SIZE], usize) {
+    ///
+    /// Call again after each completed write for as long as `is_dirty()`.
+    pub fn prepare_flash_write(
+        &mut self,
+        rng: &mut RngProvider,
+    ) -> Result<([u8; FLASH_STATE_SIZE], usize), StorageError> {
+        // Random nonce: a counter could repeat under the same OTP key, e.g.
+        // after the flash was erased.
+        let mut nonce = [0u8; CREDENTIAL_NONCE_SIZE];
+        rng.fill(&mut nonce)
+            .map_err(|_| StorageError::CryptoFailure)?;
         self.persist_counter = self.persist_counter.wrapping_add(1);
         let mut buffer = [0u8; FLASH_STATE_SIZE];
-        self.serialize_state(&mut buffer);
+        self.serialize_state(nonce, &mut buffer);
         let slot = (self.persist_counter as usize) % FLASH_SLOT_COUNT;
-        (buffer, slot)
+        Ok((buffer, slot))
     }
 
     /// Mark storage as persisted (called after Core 0 completes flash write)
     pub fn mark_persisted(&mut self) {
-        self.dirty = false;
+        // After a reset the state stays dirty until the second slot is written.
+        self.dirty = self.rewrite_both_slots;
+        self.rewrite_both_slots = false;
     }
 
-    fn serialize_state(&self, out: &mut [u8; FLASH_STATE_SIZE]) {
+    fn serialize_state(
+        &self,
+        nonce: [u8; CREDENTIAL_NONCE_SIZE],
+        out: &mut [u8; FLASH_STATE_SIZE],
+    ) {
         let empty = empty_slot();
         let mut credentials = [empty; MAX_CREDENTIALS];
         for (idx, slot) in self.credentials.iter().copied().enumerate() {
@@ -471,8 +494,6 @@ impl Storage {
             credentials,
         };
 
-        let mut nonce = [0u8; CREDENTIAL_NONCE_SIZE];
-        derive_nonce(&mut nonce, self.persist_counter, &self.device_key);
         // Use the OTP-provisioned outer device key (never persisted itself).
         let key = self.device_key;
         let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
@@ -615,6 +636,7 @@ impl Storage {
             token_permissions_rp_id: None,
             ka_privkey: None,
             dirty: false,
+            rewrite_both_slots: false,
             persist_counter: plaintext.persist_counter,
         };
 
@@ -753,15 +775,6 @@ fn device_key() -> Option<[u8; 32]> {
 }
 
 #[inline]
-fn derive_nonce(dest: &mut [u8; CREDENTIAL_NONCE_SIZE], counter: u32, key: &[u8; 32]) {
-    let mut hasher = Sha256::new();
-    hasher.update(key);
-    hasher.update(counter.to_le_bytes());
-    let digest = hasher.finalize();
-    dest.copy_from_slice(&digest[..CREDENTIAL_NONCE_SIZE]);
-}
-
-#[inline]
 fn empty_slot() -> CredentialSlot {
     CredentialSlot {
         nonce: [0u8; CREDENTIAL_NONCE_SIZE],
@@ -788,7 +801,7 @@ mod tests {
         assert!(storage.credentials.push(empty_slot()).is_ok());
 
         let mut buffer = [0u8; FLASH_STATE_SIZE];
-        storage.serialize_state(&mut buffer);
+        storage.serialize_state([7; CREDENTIAL_NONCE_SIZE], &mut buffer);
 
         let key = device_key().unwrap();
         let (_counter, loaded) =
@@ -909,7 +922,7 @@ mod tests {
 
         // Serialize to buffer
         let mut buffer = [0u8; FLASH_STATE_SIZE];
-        storage.serialize_state(&mut buffer);
+        storage.serialize_state([7; CREDENTIAL_NONCE_SIZE], &mut buffer);
 
         // Load from buffer
         let key = device_key().unwrap();
@@ -966,7 +979,7 @@ mod tests {
         // Simulate first write (to slot 0)
         storage.persist_counter = storage.persist_counter.wrapping_add(1);
         let mut buffer1 = [0u8; FLASH_STATE_SIZE];
-        storage.serialize_state(&mut buffer1);
+        storage.serialize_state([7; CREDENTIAL_NONCE_SIZE], &mut buffer1);
         let slot1 = (storage.persist_counter as usize) % 2;
         assert_eq!(slot1, 1); // Should write to slot 1
 
@@ -986,7 +999,7 @@ mod tests {
         // Simulate second write (to slot 1)
         storage.persist_counter = storage.persist_counter.wrapping_add(1);
         let mut buffer2 = [0u8; FLASH_STATE_SIZE];
-        storage.serialize_state(&mut buffer2);
+        storage.serialize_state([7; CREDENTIAL_NONCE_SIZE], &mut buffer2);
         let slot2 = (storage.persist_counter as usize) % 2;
         assert_eq!(slot2, 0); // Should write to slot 0
 
@@ -1037,9 +1050,54 @@ mod tests {
         assert_eq!(storage.sign_count, 0);
         assert_eq!(storage.pin_hash, None);
         assert_eq!(storage.pin_retries, 8); // Reset to default
-        assert_eq!(storage.persist_counter, 0);
         assert_eq!(storage.credentials.len(), 0);
         assert!(storage.dirty);
+    }
+
+    #[test]
+    fn reset_overwrites_both_flash_slots() {
+        // Start with an even and an odd number of earlier writes.
+        for earlier_writes in [6, 7] {
+            let mut rng = crate::rng::RngProvider::new_test();
+            let mut storage = Storage::new_empty(false, [0xEE; 32]);
+            let key = device_key().unwrap();
+            let mut slots = [[0u8; FLASH_STATE_SIZE]; FLASH_SLOT_COUNT];
+            let mut nonces = Vec::<[u8; CREDENTIAL_NONCE_SIZE], 16>::new();
+            // Every slot holding old data must have been replaced, and boot
+            // must load the empty state even if power fails in between.
+            let mut write = |storage: &mut Storage| {
+                let (buffer, slot) = storage.prepare_flash_write(&mut rng).ok().unwrap();
+                let mut nonce = [0u8; CREDENTIAL_NONCE_SIZE];
+                nonce.copy_from_slice(&buffer[8..8 + CREDENTIAL_NONCE_SIZE]);
+                assert!(!nonces.contains(&nonce));
+                nonces.push(nonce).unwrap();
+                slots[slot] = buffer;
+                storage.mark_persisted();
+                let mut states = [None, None];
+                for (state, buffer) in states.iter_mut().zip(slots.iter()) {
+                    *state = Storage::load_from_buffer(buffer, &key);
+                }
+                states
+            };
+
+            storage.set_pin_hash([0x42; 16]);
+            for _ in 0..earlier_writes {
+                write(&mut storage);
+            }
+            assert!(storage.reset_all().is_ok());
+
+            let mut writes = 0;
+            while storage.is_dirty() {
+                let states = write(&mut storage);
+                writes += 1;
+                let newest = states.iter().flatten().max_by_key(|(c, _)| *c).unwrap();
+                assert!(!newest.1.pin_set(), "old state would be loaded");
+                if !storage.is_dirty() {
+                    assert!(states.iter().flatten().all(|(_, s)| !s.pin_set()));
+                }
+            }
+            assert_eq!(writes, 2);
+        }
     }
 
     #[test]
@@ -1147,7 +1205,7 @@ mod tests {
 
         // Serialize with key1
         let mut buffer = [0u8; FLASH_STATE_SIZE];
-        storage1.serialize_state(&mut buffer);
+        storage1.serialize_state([7; CREDENTIAL_NONCE_SIZE], &mut buffer);
 
         // Try to load with different key - should fail authentication
         let wrong_key = [0x22; 32];

@@ -162,7 +162,8 @@ Flushing is a two-core operation:
    then parks itself in a `wfe()` loop in RAM.
 4. Core 0 reads `FLASH_WRITE_BUFFER` and the slot index, erases and programs the flash
    sector, then sends `MSG_RESP_FLASH_WRITTEN` back to Core 1.
-5. Core 1 wakes, calls `storage.mark_persisted()` (clears the dirty flag), then sends
+5. Core 1 wakes, calls `storage.mark_persisted()` (clears the dirty flag; after a
+   reset only once both slots have been overwritten), then sends
    `MSG_RESP_FLUSHED` to Core 0.
 
 ## Multicore Coordination
