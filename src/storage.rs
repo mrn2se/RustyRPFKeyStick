@@ -436,9 +436,12 @@ impl Storage {
         Ok(())
     }
 
-    /// Check if storage has unsaved changes
+    /// Check if storage has changes that must be written to flash.
+    ///
+    /// Never in dev mode: the key is lost at power-off, and writing would
+    /// destroy the state of a normal build.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.dirty && !self.dev_mode
     }
 
     /// Prepare serialized flash data for Core 0 to write
@@ -1201,6 +1204,15 @@ mod tests {
         let wrong_key = [0x22; 32];
         let result = Storage::load_from_buffer(&buffer, &wrong_key);
         assert!(result.is_none()); // GCM authentication should fail
+    }
+
+    #[test]
+    fn dev_mode_never_asks_for_a_flash_write() {
+        let mut storage = Storage::new_empty(true, [0x88; 32]);
+        storage.set_pin_hash([0x42; 16]);
+        assert!(!storage.is_dirty());
+        assert!(storage.reset_all().is_ok());
+        assert!(!storage.is_dirty());
     }
 
     #[test]
