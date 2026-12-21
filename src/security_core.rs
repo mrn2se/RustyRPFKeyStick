@@ -107,7 +107,6 @@ impl SecurityCore {
     /// Initialize the security core on Core 1
     pub fn init(
         trng: hal::pac::TRNG,
-        resets: &mut hal::pac::RESETS,
         timer: hal::Timer<hal::timer::CopyableTimer0>,
     ) -> Result<Self, StartupError> {
         info!("Core 1: Initializing security subsystem");
@@ -117,7 +116,7 @@ impl SecurityCore {
         // and FIFO is a shared resource designed for inter-core communication
         let sio = unsafe { hal::sio::Sio::new(hal::pac::Peripherals::steal().SIO) };
 
-        let mut rng = RngProvider::new(trng, resets).map_err(|_| StartupError::Rng)?;
+        let mut rng = RngProvider::new(trng).map_err(|_| StartupError::Rng)?;
 
         // ── Step 1: Commissioning — get or provision the OTP device key ──────
         //

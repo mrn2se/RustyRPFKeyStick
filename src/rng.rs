@@ -36,10 +36,11 @@ pub struct RngProvider {
 impl RngProvider {
     /// Seed the CSPRNG from the TRNG.
     ///
+    /// `release_trng_reset` must have run before.
+    ///
     /// Fails if the TRNG delivers no seed.  There is no fallback: every key
     /// of the device, including the permanent OTP key, depends on this seed.
-    pub fn new(trng: hal::pac::TRNG, resets: &mut hal::pac::RESETS) -> Result<Self, RngError> {
-        Self::release_trng_reset(resets);
+    pub fn new(trng: hal::pac::TRNG) -> Result<Self, RngError> {
         // A healthy TRNG trips its health tests now and then; try again.
         let seed = (0..SEED_ATTEMPTS)
             .find_map(|_| Self::trng_seed(&trng).ok())
@@ -95,7 +96,9 @@ impl RngProvider {
         Ok(())
     }
 
-    fn release_trng_reset(resets: &mut hal::pac::RESETS) {
+    /// Take the TRNG out of reset.  Call it before Core 1 starts: both cores
+    /// would otherwise change the shared RESETS register at the same time.
+    pub fn release_trng_reset(resets: &mut hal::pac::RESETS) {
         resets.reset().modify(|_, w| w.trng().clear_bit());
         while resets.reset_done().read().trng().bit_is_clear() {}
     }

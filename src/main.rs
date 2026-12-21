@@ -70,12 +70,8 @@ fn core0_main(mut app: app::App) -> ! {
 /// is only called once during Core 1 initialization.
 #[unsafe(link_section = ".data.ram_func")]
 #[inline(never)]
-fn core1_main(
-    trng: hal::pac::TRNG,
-    resets: &mut hal::pac::RESETS,
-    timer: hal::Timer<hal::timer::CopyableTimer0>,
-) -> ! {
-    let mut security_core = match security_core::SecurityCore::init(trng, resets, timer) {
+fn core1_main(trng: hal::pac::TRNG, timer: hal::Timer<hal::timer::CopyableTimer0>) -> ! {
+    let mut security_core = match security_core::SecurityCore::init(trng, timer) {
         Ok(core) => core,
         Err(e) => {
             error!("Core 1: Startup failed: {:?}", e);
@@ -145,7 +141,7 @@ fn main() -> ! {
     info!("Core 0: Launching Core 1 for security operations");
 
     // Spawn Core 1 - it will handle all security operations
-    // Core 1 will steal TRNG and RESETS since it's the only core using them
+    // It gets the TRNG, which Core 0 does not use.
     // Safety: CORE1_STACK is a mutable static that is only accessed here once
     // during initialization before Core 1 starts executing.
     let stack_alloc = unsafe {
@@ -156,17 +152,13 @@ fn main() -> ! {
             .unwrap()
     };
 
-    let mut resets = pac.RESETS;
-
-    // Core 1 steals its own peripherals (TRNG and RESETS)
-    // This is safe because:
-    // 1. Core 0 never uses TRNG - it's exclusive to Core 1 for RNG operations
-    // 2. RESETS is only used during initialization on each core for different peripherals
-    // 3. No conflicts between cores
+    // Core 0 releases the TRNG from reset; Core 1 then only uses the TRNG itself
+    // and no register it shares with Core 0.
+    rng::RngProvider::release_trng_reset(&mut pac.RESETS);
 
     let _core1_handle = core1.spawn(stack_alloc, move || {
         setup_stack_limit::<1>();
-        core1_main(pac.TRNG, &mut resets, timer);
+        core1_main(pac.TRNG, timer);
     });
 
     info!("Core 0: Core 1 launched successfully");
