@@ -67,26 +67,26 @@ Flash write operations **MUST** run from RAM to avoid executing from flash while
 
 ```rust
 #[inline(never)]
-#[unsafe(link_section = ".data.ram_func")]
-fn flash_write_slot(...) {
-    // This function is placed in RAM (.data section)
-    unsafe {
-        cortex_m::interrupt::disable();     // Atomic operation
-        rom_data::flash_exit_xip();         // Disable execute-in-place
-        rom_data::flash_range_erase(...);   // Erase sector
-        rom_data::flash_range_program(...); // Write pages
-        rom_data::flash_enter_cmd_xip();    // Re-enable XIP
-        cortex_m::interrupt::enable();
-    }
+#[unsafe(link_section = ".data.ram_func")]   // placed in RAM
+unsafe fn erase_and_program(rom: &FlashRom, offset: u32, pages: &[u8; ..], xip_setup: &[u32; 64]) {
+    (rom.connect)();                      // ROM functions, looked up in advance
+    (rom.exit_xip)();
+    (rom.erase)(offset, 4096, ..);        // Only the sector the state occupies
+    (rom.program)(offset, pages, ..);     // Only the pages the state occupies
+    (rom.flush_cache)();
+    setup();                              // Restore the fast read mode
 }
 ```
 
 ### Why This Works
 1. `#[unsafe(link_section = ".data")]` places function code in RAM
-2. Interrupts disabled during flash operation (atomic)
+2. The caller disables interrupts for the whole operation (critical section)
 3. ROM functions called from RAM handle low-level flash controller
-4. XIP disabled only while actively writing flash
+4. Core 1 waits in a RAM function until the write is complete
 5. Cache flushed after write to ensure coherency
+6. The boot ROM leaves its flash setup function in boot RAM. Running a copy of it
+   afterwards restores the read mode used since boot; otherwise the flash would stay
+   in a slow serial mode until the next power-up
 
 ## Memory Layout (Linker Script)
 

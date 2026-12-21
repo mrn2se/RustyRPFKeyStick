@@ -57,6 +57,11 @@ const FLASH_STATE_PLAINTEXT_SIZE: usize =
 pub const FLASH_STATE_SIZE: usize =
     4 + 1 + 3 + CREDENTIAL_NONCE_SIZE + FLASH_STATE_PLAINTEXT_SIZE + CREDENTIAL_TAG_SIZE;
 
+/// What one save erases and programs.
+const FLASH_ERASE_SIZE: usize = FLASH_STATE_SIZE.next_multiple_of(FLASH_SECTOR_SIZE);
+const FLASH_PROGRAM_SIZE: usize = FLASH_STATE_SIZE.next_multiple_of(FLASH_PAGE_SIZE);
+const _: () = assert!(FLASH_ERASE_SIZE <= FLASH_SLOT_SIZE);
+
 #[repr(C, packed)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct CredentialSlot {
@@ -716,55 +721,83 @@ fn flash_read_slot(slot: usize, buf: &mut [u8; FLASH_STATE_SIZE]) {
     }
 }
 
+/// Start of boot RAM.  The boot ROM leaves a function there that sets up the
+/// flash read mode it found at boot (RP2350 datasheet, "Boot RAM").
 #[cfg(not(test))]
-#[inline(never)]
-#[unsafe(link_section = ".data")]
-fn flash_write_slot(slot: usize, data: &[u8; FLASH_STATE_SIZE]) -> Result<(), StorageError> {
-    // This function MUST run from RAM (.data section) because we disable XIP
-    // during flash operations. The #[link_section] attribute ensures this.
-    // WARNING: DO NOT add any logging (info!, debug!, etc.) in this function!
-    // Logging requires defmt/RTT which can access flash memory, causing crashes.
+const BOOTRAM_BASE: *const u32 = 0x400E_0000 as *const u32;
+#[cfg(not(test))]
+const XIP_SETUP_WORDS: usize = 64;
 
-    let offset = flash_storage_offset();
-    let slot_offset = offset + (slot * FLASH_SLOT_SIZE) as u32;
+/// ROM functions for `erase_and_program`, looked up in advance.
+#[cfg(not(test))]
+struct FlashRom {
+    connect: unsafe extern "C" fn(),
+    exit_xip: unsafe extern "C" fn(),
+    erase: unsafe extern "C" fn(u32, usize, u32, u8),
+    program: unsafe extern "C" fn(u32, *const u8, usize),
+    flush_cache: unsafe extern "C" fn(),
+}
 
-    // Safety: Flash operations are inherently unsafe and must be carefully coordinated.
-    // - Only one core should perform flash operations at a time
-    // - This function runs from RAM to avoid executing from flash during the operation
-    // - The ROM functions handle the low-level flash controller operations safely
-    unsafe {
-        // Disable interrupts during flash operation to ensure atomicity
-        cortex_m::interrupt::disable();
+/// Write the state to a flash slot.
+///
+/// # Safety
+/// Interrupts must be disabled, and the other core must not use the flash.
+#[cfg(not(test))]
+unsafe fn flash_write_slot(slot: usize, data: &[u8; FLASH_STATE_SIZE]) {
+    let slot_offset = flash_storage_offset() + (slot * FLASH_SLOT_SIZE) as u32;
+    let mut pages = [0xFFu8; FLASH_PROGRAM_SIZE];
+    pages[..data.len()].copy_from_slice(data);
 
-        rom_data::connect_internal_flash();
-        rom_data::flash_exit_xip();
-
-        // Erase the entire slot (one 4KB sector for 16KB slot)
-        rom_data::flash_range_erase(slot_offset, FLASH_SLOT_SIZE, FLASH_SECTOR_SIZE as u32, 0x20);
-
-        // Write data in 256-byte pages
-        for page_offset in (0..FLASH_SLOT_SIZE).step_by(FLASH_PAGE_SIZE) {
-            let mut page = [0xFFu8; FLASH_PAGE_SIZE];
-            let end = core::cmp::min(page_offset + FLASH_PAGE_SIZE, data.len());
-            if page_offset < end {
-                let src = &data[page_offset..end];
-                page[..src.len()].copy_from_slice(src);
-            }
-            rom_data::flash_range_program(
-                slot_offset + page_offset as u32,
-                page.as_ptr(),
-                FLASH_PAGE_SIZE,
-            );
-        }
-
-        rom_data::flash_flush_cache();
-        rom_data::flash_enter_cmd_xip();
-
-        // Re-enable interrupts
-        cortex_m::interrupt::enable();
+    // Boot RAM is not executable, so run the setup function from a copy.
+    let mut xip_setup = [0u32; XIP_SETUP_WORDS];
+    for (n, word) in xip_setup.iter_mut().enumerate() {
+        // Safety: 256 readable bytes, see BOOTRAM_BASE.
+        *word = unsafe { BOOTRAM_BASE.add(n).read_volatile() };
     }
 
-    Ok(())
+    let rom = FlashRom {
+        connect: rom_data::connect_internal_flash::ptr(),
+        exit_xip: rom_data::flash_exit_xip::ptr(),
+        erase: rom_data::flash_range_erase::ptr(),
+        program: rom_data::flash_range_program::ptr(),
+        flush_cache: rom_data::flash_flush_cache::ptr(),
+    };
+    // Safety: the range is inside the storage region and sector-aligned; the
+    // caller keeps everything else away from the flash.
+    unsafe { erase_and_program(&rom, slot_offset, &pages, &xip_setup) };
+}
+
+/// Runs from RAM and calls only ROM functions and the RAM copy of the setup
+/// function.  Do not add logging or anything else that lives in flash.
+#[cfg(not(test))]
+#[inline(never)]
+#[unsafe(link_section = ".data.ram_func")]
+unsafe fn erase_and_program(
+    rom: &FlashRom,
+    offset: u32,
+    pages: &[u8; FLASH_PROGRAM_SIZE],
+    xip_setup: &[u32; XIP_SETUP_WORDS],
+) {
+    // Safety: see the caller.
+    unsafe {
+        (rom.connect)();
+        (rom.exit_xip)();
+        // 20h erases one sector.
+        (rom.erase)(offset, FLASH_ERASE_SIZE, FLASH_SECTOR_SIZE as u32, 0x20);
+        (rom.program)(offset, pages.as_ptr(), FLASH_PROGRAM_SIZE);
+        (rom.flush_cache)();
+
+        // The ROM functions leave the flash in a slow serial read mode; go
+        // back to the one used since boot.  Empty if the firmware was not
+        // booted from flash.
+        if xip_setup[0] != 0 {
+            cortex_m::asm::dsb();
+            cortex_m::asm::isb();
+            let setup: extern "C" fn() =
+                core::mem::transmute(xip_setup.as_ptr() as usize | 1 /* Thumb */);
+            setup();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -772,27 +805,12 @@ fn flash_read_slot(_slot: usize, buf: &mut [u8; FLASH_STATE_SIZE]) {
     buf.fill(0);
 }
 
-#[cfg(test)]
-fn flash_write_slot(_slot: usize, _data: &[u8; FLASH_STATE_SIZE]) -> Result<(), StorageError> {
-    Ok(())
-}
-
-/// Public wrapper for Core 0 to call flash_write_slot
-/// This allows Core 0 to perform flash writes requested by Core 1
+/// Write the state to a slot on behalf of Core 1, which waits in RAM.
 #[cfg(not(test))]
-pub fn flash_write_slot_from_core0(
-    slot: usize,
-    data: &[u8; FLASH_STATE_SIZE],
-) -> Result<(), StorageError> {
-    flash_write_slot(slot, data)
-}
-
-#[cfg(test)]
-pub fn flash_write_slot_from_core0(
-    _slot: usize,
-    _data: &[u8; FLASH_STATE_SIZE],
-) -> Result<(), StorageError> {
-    Ok(())
+pub fn flash_write_slot_from_core0(slot: usize, data: &[u8; FLASH_STATE_SIZE]) {
+    // Safety: no interrupts in here; Core 1 runs from RAM until it is told
+    // that the write is complete.
+    critical_section::with(|_| unsafe { flash_write_slot(slot, data) });
 }
 
 #[cfg(test)]

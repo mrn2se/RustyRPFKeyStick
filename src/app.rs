@@ -268,30 +268,24 @@ impl App {
                 }
                 MSG_CMD_WRITE_FLASH => {
                     // Flush any pending USB packets before the flash write,
-                    // which disables all interrupts for ~100ms (sector erase).
+                    // which disables all interrupts while a sector is erased.
                     self.flush_tx_queue();
 
                     // Core 1 has requested flash write
                     if FLASH_WRITE_PENDING.load(Ordering::Acquire) {
                         debug!("Core 0: Performing flash write requested by Core 1");
 
-                        let result = critical_section::with(|cs| {
+                        critical_section::with(|cs| {
                             let buffer = FLASH_WRITE_BUFFER.borrow_ref(cs);
                             let slot = *FLASH_WRITE_SLOT.borrow_ref(cs);
-                            crate::storage::flash_write_slot_from_core0(slot, &*buffer)
+                            crate::storage::flash_write_slot_from_core0(slot, &buffer);
                         });
 
                         FLASH_WRITE_PENDING.store(false, Ordering::Release);
 
-                        if result.is_ok() {
-                            debug!("Core 0: Flash write completed successfully");
-                            self.sio.fifo.write(MSG_RESP_FLASH_WRITTEN);
-                            sev(); // Wake Core 1
-                        } else {
-                            warn!("Core 0: Flash write failed");
-                            self.sio.fifo.write(MSG_RESP_ERROR);
-                            sev(); // Wake Core 1
-                        }
+                        debug!("Core 0: Flash write completed");
+                        self.sio.fifo.write(MSG_RESP_FLASH_WRITTEN);
+                        sev(); // Wake Core 1
                     }
                 }
                 MSG_REQ_USER_PRESENCE if self.cancel_requested => {

@@ -38,7 +38,7 @@ graph TB
             direction LR
             CtapBuf["CtapBuffer\n(request / response)"]
             SharedState["SharedState\n(user_present, credential_count)"]
-            FlashBuf["FLASH_WRITE_BUFFER\n(16 KB serialised state)"]
+            FlashBuf["FLASH_WRITE_BUFFER\n(about 2.2 KB serialised state)"]
         end
 
         subgraph SIO["SIO FIFO (u32 messages)"]
