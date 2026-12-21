@@ -58,6 +58,7 @@ pub const CTAP2_ERR_PIN_AUTH_ERR: u8 = 0x33;
 pub const CTAP2_ERR_PIN_REQUIRED: u8 = 0x36;
 pub const CTAP2_ERR_CANCELLED: u8 = 0x2D;
 pub const CTAP2_ERR_UP_REQUIRED: u8 = 0x3B;
+pub const CTAP2_ERR_UNSUPPORTED_OPTION: u8 = 0x2B;
 pub const CTAP2_ERR_INVALID_OPTION: u8 = 0x2C;
 
 pub const CTAP2_ERR_INVALID_COMMAND: u8 = 0x01;
@@ -175,6 +176,7 @@ pub struct Ctap {
     user_present: bool,
     pending_assertions: Vec<Vec<u8, 64>, 8>,
     pending_client_data_hash: Option<[u8; 32]>,
+    pending_up: bool,
     pending_uv_verified: bool,
 }
 
@@ -184,6 +186,7 @@ impl Ctap {
             user_present: false,
             pending_assertions: Vec::new(),
             pending_client_data_hash: None,
+            pending_up: false,
             pending_uv_verified: false,
         }
     }
@@ -302,27 +305,33 @@ impl Ctap {
             request.pin_protocol,
             0x01, // mc permission required for makeCredential
             request.rp_id.as_slice(),
+            request.options.uv == Some(true),
             current_time,
         )?;
 
-        // UP check comes after pinAuth validation so probes don't
+        debug!(
+            "CTAP: makeCredential options rk={=?} up={=?} uv={=?}",
+            request.options.rk, request.options.up, request.options.uv
+        );
+        // UV was requested but no PIN is set, so it cannot be satisfied (§6.1).
+        if request.options.uv == Some(true) && !storage.pin_set() {
+            warn!("CTAP: uv=true requested but no PIN set — INVALID_OPTION");
+            return Err(CTAP2_ERR_INVALID_OPTION);
+        }
+        // Discoverable credentials are not supported; creating a normal one
+        // instead would break the login later.
+        if request.options.rk == Some(true) {
+            return Err(CTAP2_ERR_UNSUPPORTED_OPTION);
+        }
+        if request.options.up == Some(false) {
+            return Err(CTAP2_ERR_INVALID_OPTION);
+        }
+
+        // UP check comes last so that probes and invalid requests don't
         // consume a button press.
         if !self.user_present {
             warn!("CTAP: makeCredential denied (no user presence)");
             return Err(CTAP2_ERR_UP_REQUIRED);
-        }
-
-        // Validate options. If the client requires UV (uv=true) but no PIN is set,
-        // we cannot satisfy the request — return CTAP2_ERR_INVALID_OPTION (§6.1).
-        if let Some(opts) = request.options.as_ref() {
-            debug!(
-                "CTAP: makeCredential options rk={=?} uv={=?}",
-                opts.rk, opts.uv
-            );
-            if opts.uv == Some(true) && !storage.pin_set() {
-                warn!("CTAP: uv=true requested but no PIN set — INVALID_OPTION");
-                return Err(CTAP2_ERR_INVALID_OPTION);
-            }
         }
 
         for exclude_id in request.exclude_list.iter() {
@@ -406,27 +415,29 @@ impl Ctap {
             request.pin_protocol,
             0x02, // ga permission required for getAssertion
             request.rp_id.as_slice(),
+            request.options.uv == Some(true),
             current_time,
         )?;
 
-        // UP check comes after pinAuth validation so probes don't
-        // consume a button press.
-        if !self.user_present {
-            warn!("CTAP: getAssertion denied (no user presence)");
-            return Err(CTAP2_ERR_UP_REQUIRED);
+        debug!(
+            "CTAP: getAssertion options rk={=?} up={=?} uv={=?}",
+            request.options.rk, request.options.up, request.options.uv
+        );
+        // UV was requested but no PIN is set, so it cannot be satisfied (§6.2).
+        if request.options.uv == Some(true) && !storage.pin_set() {
+            warn!("CTAP: uv=true requested but no PIN set — INVALID_OPTION");
+            return Err(CTAP2_ERR_INVALID_OPTION);
+        }
+        if request.options.rk.is_some() {
+            return Err(CTAP2_ERR_UNSUPPORTED_OPTION);
         }
 
-        // Validate options. If the client requires UV (uv=true) but no PIN is set,
-        // we cannot satisfy the request — return CTAP2_ERR_INVALID_OPTION (§6.2).
-        if let Some(opts) = request.options.as_ref() {
-            debug!(
-                "CTAP: getAssertion options rk={=?} uv={=?}",
-                opts.rk, opts.uv
-            );
-            if opts.uv == Some(true) && !storage.pin_set() {
-                warn!("CTAP: uv=true requested but no PIN set — INVALID_OPTION");
-                return Err(CTAP2_ERR_INVALID_OPTION);
-            }
+        // up=false is a silent check whether the credential exists; the
+        // response then has the UP flag cleared.
+        let up = request.options.up != Some(false);
+        if up && !self.user_present {
+            warn!("CTAP: getAssertion denied (no user presence)");
+            return Err(CTAP2_ERR_UP_REQUIRED);
         }
 
         if request.allow_list.is_empty() {
@@ -476,6 +487,7 @@ impl Ctap {
             false,
             &rp_id_hash,
             sign_count,
+            up,
             uv_verified,
         );
 
@@ -522,6 +534,7 @@ impl Ctap {
             self.pending_uv_verified = false;
         } else {
             self.pending_client_data_hash = Some(request.client_data_hash);
+            self.pending_up = up;
             self.pending_uv_verified = uv_verified;
         }
 
@@ -529,7 +542,7 @@ impl Ctap {
     }
 
     fn get_next_assertion(&mut self, storage: &mut Storage) -> Result<Vec<u8, 512>, u8> {
-        if !self.user_present {
+        if self.pending_up && !self.user_present {
             warn!("CTAP: getNextAssertion denied (no user presence)");
             return Err(CTAP2_ERR_UP_REQUIRED);
         }
@@ -558,6 +571,7 @@ impl Ctap {
             false,
             &rp_id_hash,
             sign_count,
+            self.pending_up,
             uv_verified,
         );
 
@@ -917,13 +931,17 @@ impl Ctap {
         include_attested_cred: bool,
         rp_id_hash: &[u8; 32],
         sign_count: u32,
+        user_present: bool,
         uv_verified: bool,
     ) -> Result<(), ()> {
         out.extend_from_slice(rp_id_hash).map_err(|_| ())?;
 
-        // Flags byte: UP=1, UV=pin verified, AT=include_attested_cred
-        let flags = AUTH_DATA_FLAG_UP
-            | if uv_verified { AUTH_DATA_FLAG_UV } else { 0x00 }
+        // Flags byte: UP=button pressed, UV=pin verified, AT=include_attested_cred
+        let flags = if user_present {
+            AUTH_DATA_FLAG_UP
+        } else {
+            0x00
+        } | if uv_verified { AUTH_DATA_FLAG_UV } else { 0x00 }
             | if include_attested_cred {
                 AUTH_DATA_FLAG_AT
             } else {
@@ -963,6 +981,7 @@ impl Ctap {
                 true,
                 rp_id_hash,
                 sign_count,
+                true, // makeCredential always needs the button
                 uv_verified,
             )?;
 
@@ -1028,28 +1047,33 @@ impl Ctap {
     }
 }
 
+/// Relying party ID.  A domain name has at most 253 characters.
+type RpId = Vec<u8, 256>;
+
 struct MakeCredentialRequest {
     client_data_hash: [u8; 32],
-    rp_id: Vec<u8, 64>,
+    rp_id: RpId,
     user_id: Vec<u8, 64>,
     algorithm: SupportedAlg,
     exclude_list: Vec<Vec<u8, 64>, 8>,
-    options: Option<RequestOptions>,
+    options: RequestOptions,
     pin_auth: Option<Vec<u8, 16>>,
     pin_protocol: Option<u8>,
 }
 
 struct GetAssertionRequest {
-    rp_id: Vec<u8, 64>,
+    rp_id: RpId,
     client_data_hash: [u8; 32],
     allow_list: Vec<Vec<u8, 64>, 8>,
-    options: Option<RequestOptions>,
+    options: RequestOptions,
     pin_auth: Option<Vec<u8, 16>>,
     pin_protocol: Option<u8>,
 }
 
+#[derive(Default)]
 struct RequestOptions {
     rk: Option<bool>,
+    up: Option<bool>,
     uv: Option<bool>,
 }
 
@@ -1061,16 +1085,16 @@ struct ClientPinRequest {
     new_pin_enc: Option<Vec<u8, 64>>,
     pin_hash_enc: Option<Vec<u8, 16>>,
     permissions: Option<u8>,
-    rp_id: Option<Vec<u8, 64>>,
+    rp_id: Option<RpId>,
 }
 
 fn parse_make_credential(decoder: &mut Decoder<'_>) -> Option<MakeCredentialRequest> {
     let mut client_data_hash = None;
-    let mut rp_id: Option<Vec<u8, 64>> = None;
+    let mut rp_id: Option<RpId> = None;
     let mut user_id: Option<Vec<u8, 64>> = None;
     let mut pub_key_params: Vec<i32, 8> = Vec::new();
     let mut exclude_list: Vec<Vec<u8, 64>, 8> = Vec::new();
-    let mut options: Option<RequestOptions> = None;
+    let mut options = RequestOptions::default();
     let mut pin_auth: Option<Vec<u8, 16>> = None;
     let mut pin_protocol: Option<u8> = None;
 
@@ -1108,7 +1132,7 @@ fn parse_make_credential(decoder: &mut Decoder<'_>) -> Option<MakeCredentialRequ
                 exclude_list = parse_exclude_list(dec);
             }
             0x07 => {
-                options = parse_options(dec);
+                options = parse_options(dec)?;
             }
             0x08 => {
                 let bytes = dec.bytes().ok()?;
@@ -1186,10 +1210,10 @@ fn select_algorithm(requested: &[i32]) -> Option<SupportedAlg> {
 }
 
 fn parse_get_assertion(decoder: &mut Decoder<'_>) -> Option<GetAssertionRequest> {
-    let mut rp_id: Option<Vec<u8, 64>> = None;
+    let mut rp_id: Option<RpId> = None;
     let mut client_data_hash = None;
     let mut allow_list: Vec<Vec<u8, 64>, 8> = Vec::new();
-    let mut options: Option<RequestOptions> = None;
+    let mut options = RequestOptions::default();
     let mut pin_auth: Option<Vec<u8, 16>> = None;
     let mut pin_protocol: Option<u8> = None;
 
@@ -1198,9 +1222,7 @@ fn parse_get_assertion(decoder: &mut Decoder<'_>) -> Option<GetAssertionRequest>
         match key {
             0x01 => {
                 let text = dec.str().ok()?;
-                let mut id = Vec::<u8, 64>::new();
-                let _ = id.extend_from_slice(text.as_bytes());
-                rp_id = Some(id);
+                rp_id = Some(RpId::from_slice(text.as_bytes()).ok()?);
             }
             0x02 => {
                 let bytes = dec.bytes().ok()?;
@@ -1215,7 +1237,7 @@ fn parse_get_assertion(decoder: &mut Decoder<'_>) -> Option<GetAssertionRequest>
                 allow_list = parse_allow_list(dec);
             }
             0x05 => {
-                options = parse_options(dec);
+                options = parse_options(dec)?;
             }
             0x06 => {
                 let bytes = dec.bytes().ok()?;
@@ -1265,7 +1287,7 @@ fn parse_client_pin(decoder: &mut Decoder<'_>) -> Option<ClientPinRequest> {
     let mut new_pin_enc: Option<Vec<u8, 64>> = None;
     let mut pin_hash_enc: Option<Vec<u8, 16>> = None;
     let mut permissions: Option<u8> = None;
-    let mut rp_id: Option<Vec<u8, 64>> = None;
+    let mut rp_id: Option<RpId> = None;
 
     map_entries(decoder, |dec| {
         let key = dec.u64().ok()?;
@@ -1293,9 +1315,7 @@ fn parse_client_pin(decoder: &mut Decoder<'_>) -> Option<ClientPinRequest> {
             }
             0x0A => {
                 let text = dec.str().ok()?;
-                let mut id = Vec::<u8, 64>::new();
-                let _ = id.extend_from_slice(text.as_bytes());
-                rp_id = Some(id);
+                rp_id = Some(RpId::from_slice(text.as_bytes()).ok()?);
             }
             _ => {
                 let _ = dec.skip();
@@ -1358,15 +1378,13 @@ fn parse_cose_key(decoder: &mut Decoder<'_>) -> Option<PublicKey> {
     PublicKey::from_sec1_point(&point).into()
 }
 
-fn parse_rp_id(decoder: &mut Decoder<'_>) -> Option<Vec<u8, 64>> {
-    let mut rp: Option<Vec<u8, 64>> = None;
+fn parse_rp_id(decoder: &mut Decoder<'_>) -> Option<RpId> {
+    let mut rp: Option<RpId> = None;
     map_entries(decoder, |dec| {
         let key = dec.str().ok()?;
         if key == "id" {
             let text = dec.str().ok()?;
-            let mut id = Vec::<u8, 64>::new();
-            let _ = id.extend_from_slice(text.as_bytes());
-            rp = Some(id);
+            rp = Some(RpId::from_slice(text.as_bytes()).ok()?);
         } else {
             let _ = dec.skip();
         }
@@ -1381,9 +1399,7 @@ fn parse_user_id(decoder: &mut Decoder<'_>) -> Option<Vec<u8, 64>> {
         let key = dec.str().ok()?;
         if key == "id" {
             let bytes = dec.bytes().ok()?;
-            let mut id = Vec::<u8, 64>::new();
-            let _ = id.extend_from_slice(bytes);
-            user = Some(id);
+            user = Some(Vec::from_slice(bytes).ok()?);
         } else {
             let _ = dec.skip();
         }
@@ -1400,9 +1416,8 @@ fn parse_exclude_list(decoder: &mut Decoder<'_>) -> Vec<Vec<u8, 64>, 8> {
             let key = inner.str().ok()?;
             if key == "id" {
                 let bytes = inner.bytes().ok()?;
-                let mut v = Vec::<u8, 64>::new();
-                let _ = v.extend_from_slice(bytes);
-                id = Some(v);
+                // An ID that does not fit was not made by this device.
+                id = Vec::from_slice(bytes).ok();
             } else {
                 let _ = inner.skip();
             }
@@ -1424,9 +1439,8 @@ fn parse_allow_list(decoder: &mut Decoder<'_>) -> Vec<Vec<u8, 64>, 8> {
             let key = inner.str().ok()?;
             if key == "id" {
                 let bytes = inner.bytes().ok()?;
-                let mut v = Vec::<u8, 64>::new();
-                let _ = v.extend_from_slice(bytes);
-                id = Some(v);
+                // An ID that does not fit was not made by this device.
+                id = Vec::from_slice(bytes).ok();
             } else {
                 let _ = inner.skip();
             }
@@ -1442,12 +1456,16 @@ fn parse_allow_list(decoder: &mut Decoder<'_>) -> Vec<Vec<u8, 64>, 8> {
 
 fn parse_options(decoder: &mut Decoder<'_>) -> Option<RequestOptions> {
     let mut rk = None;
+    let mut up = None;
     let mut uv = None;
     map_entries(decoder, |dec| {
         let key = dec.str().ok()?;
         match key {
             "rk" => {
                 rk = Some(dec.bool().ok()?);
+            }
+            "up" => {
+                up = Some(dec.bool().ok()?);
             }
             "uv" => {
                 uv = Some(dec.bool().ok()?);
@@ -1458,7 +1476,7 @@ fn parse_options(decoder: &mut Decoder<'_>) -> Option<RequestOptions> {
         }
         Some(())
     })?;
-    Some(RequestOptions { rk, uv })
+    Some(RequestOptions { rk, up, uv })
 }
 
 fn map_entries(
@@ -1538,6 +1556,7 @@ fn verify_pin_auth(
     pin_protocol: Option<u8>,
     required_permission: u8,
     rp_id: &[u8],
+    uv_requested: bool,
     current_time: Instant,
 ) -> Result<bool, u8> {
     // CTAP2.2 §6.1 step 6: zero-length pinUvAuthParam is a probe from the
@@ -1559,10 +1578,14 @@ fn verify_pin_auth(
     }
     let pin_auth = match pin_auth {
         Some(auth) => auth,
-        None => {
-            warn!("CTAP: client did not send pinAuth while PIN is set");
+        None if uv_requested => {
+            warn!("CTAP: uv requested without pinAuth while PIN is set");
             return Err(CTAP2_ERR_PIN_REQUIRED);
         }
+        // Allowed for non-discoverable credentials (`makeCredUvNotRqd`) and
+        // assertions; the response has the UV flag cleared, so a relying
+        // party that requires verification rejects it.
+        None => return Ok(false),
     };
     if pin_protocol != Some(1) {
         warn!(
@@ -2109,6 +2132,83 @@ mod tests {
         VerifyingKey::from(&public)
             .verify(&signed, &Signature::from_der(&map_bytes(&r, 0x03)).unwrap())
             .unwrap();
+    }
+
+    /// Register a credential and return its ID.
+    fn register(dev: &mut Device, rp: &str) -> std::vec::Vec<u8> {
+        let (status, r) = dev.send(0x01, &make_credential_body(rp, -7, 0, &[]), true);
+        assert_eq!(status, CTAP2_OK);
+        attested_credential(&auth_data(&r)).0
+    }
+
+    /// `options` map with one entry, for request map key `key`.
+    fn option(key: u8, name: &str, value: bool) -> Vec<u8, 32> {
+        let mut b = Vec::new();
+        b.push_kv(key, |b| {
+            b.push_map_start(1)?;
+            b.push_kv_text(name, |b| b.push_bool(value))
+        })
+        .unwrap();
+        b
+    }
+
+    #[test]
+    fn silent_assertion_needs_no_button_and_clears_the_up_flag() {
+        let mut dev = Device::new();
+        let id = register(&mut dev, "example.com");
+
+        let silent = get_assertion_body("example.com", &[&id], 1, &option(0x05, "up", false));
+        let (status, r) = dev.send(0x02, &silent, false);
+        assert_eq!(status, CTAP2_OK);
+        assert_eq!(auth_data(&r)[32] & AUTH_DATA_FLAG_UP, 0);
+
+        let normal = get_assertion_body("example.com", &[&id], 0, &[]);
+        assert_eq!(dev.send(0x02, &normal, false).0, CTAP2_ERR_UP_REQUIRED);
+        let (status, r) = dev.send(0x02, &normal, true);
+        assert_eq!(status, CTAP2_OK);
+        assert_eq!(auth_data(&r)[32] & AUTH_DATA_FLAG_UP, AUTH_DATA_FLAG_UP);
+    }
+
+    #[test]
+    fn unsupported_options_are_rejected_without_a_button_press() {
+        let mut dev = Device::new();
+        for (name, value, expected) in [
+            ("rk", true, CTAP2_ERR_UNSUPPORTED_OPTION),
+            ("up", false, CTAP2_ERR_INVALID_OPTION),
+            ("uv", true, CTAP2_ERR_INVALID_OPTION),
+            ("rk", false, CTAP2_ERR_UP_REQUIRED),
+        ] {
+            let body = make_credential_body("example.com", -7, 1, &option(0x07, name, value));
+            assert_eq!(dev.send(0x01, &body, false).0, expected, "{name}={value}");
+        }
+    }
+
+    #[test]
+    fn requests_without_pin_work_but_clear_the_uv_flag() {
+        let mut dev = Device::new();
+        dev.set_pin();
+        let id = register(&mut dev, "example.com");
+        let body = get_assertion_body("example.com", &[&id], 0, &[]);
+        let (status, r) = dev.send(0x02, &body, true);
+        assert_eq!(status, CTAP2_OK);
+        assert_eq!(auth_data(&r)[32] & AUTH_DATA_FLAG_UV, 0);
+
+        let body = get_assertion_body("example.com", &[&id], 1, &option(0x05, "uv", true));
+        assert_eq!(dev.send(0x02, &body, true).0, CTAP2_ERR_PIN_REQUIRED);
+    }
+
+    #[test]
+    fn long_rp_ids_are_kept_and_oversized_ones_rejected() {
+        let mut dev = Device::new();
+        let long = "a".repeat(200);
+        let (status, r) = dev.send(0x01, &make_credential_body(&long, -7, 0, &[]), true);
+        assert_eq!(status, CTAP2_OK);
+        assert_eq!(auth_data(&r)[..32], sha256(long.as_bytes()));
+
+        // Another long RP ID must not see the credential.
+        let id = attested_credential(&auth_data(&r)).0;
+        let other = get_assertion_body(&"b".repeat(200), &[&id], 0, &[]);
+        assert_eq!(dev.send(0x02, &other, true).0, CTAP2_ERR_NO_CREDENTIALS);
     }
 
     #[test]
