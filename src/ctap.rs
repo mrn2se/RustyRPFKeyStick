@@ -26,7 +26,7 @@
 
 use aes::Aes256;
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
-use defmt::*;
+use defmt::{debug, info, warn};
 use ed25519_dalek::{
     Signature as Ed25519Signature, SigningKey as Ed25519SigningKey,
     VerifyingKey as Ed25519VerifyingKey,
@@ -787,12 +787,18 @@ impl Ctap {
                     return Err(CTAP2_ERR_PIN_NOT_SET);
                 }
 
+                if storage.pin_retries() == 0 {
+                    return Err(CTAP2_ERR_PIN_BLOCKED);
+                }
+
+                // Decrement retries before verifying the PIN
+                storage.decrement_pin_retries();
+
                 let mut hash_buf = pin_hash_enc.clone();
                 aes256_cbc_decrypt(&shared, hash_buf.as_mut_slice())
                     .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
                 let pin_hash = storage.pin_hash().ok_or(CTAP2_ERR_PIN_NOT_SET)?;
                 if &hash_buf.as_slice()[..16] != pin_hash.as_slice() {
-                    storage.decrement_pin_retries();
                     // Invalidate the current token on any wrong-PIN attempt so
                     // it cannot be used for protected operations until the client
                     // successfully calls getPinToken again.
@@ -1931,5 +1937,94 @@ impl GetInfoResponse {
         // key: firmwareVersion (0x0E)
         out.push_kv(0x0E, |out| out.push_u32(self.firmware_version))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PIN: &[u8] = b"1234";
+
+    struct Device {
+        ctap: Ctap,
+        storage: Storage,
+        rng: RngProvider,
+    }
+
+    impl Device {
+        fn new() -> Self {
+            Self {
+                ctap: Ctap::new(),
+                storage: Storage::new_empty(false, [0xA5; 32]),
+                rng: RngProvider::new_test(),
+            }
+        }
+
+        /// Send one command; returns (status, response CBOR).
+        fn send(&mut self, cmd: u8, body: &[u8], button: bool) -> (u8, std::vec::Vec<u8>) {
+            let mut msg = std::vec![cmd];
+            msg.extend_from_slice(body);
+            self.ctap.set_user_present(button);
+            let now = Instant::from_ticks(1_000_000);
+            let r = self
+                .ctap
+                .handle_cbor(&msg, &mut self.storage, &mut self.rng, now);
+            (r[0], r[1..].to_vec())
+        }
+
+        fn set_pin(&mut self) {
+            let mut hash = [0u8; 16];
+            hash.copy_from_slice(&sha256(PIN)[..16]);
+            self.storage.set_pin_hash(hash);
+        }
+
+        /// Run the key agreement as a platform would and return the shared
+        /// secret together with the platform's COSE key.
+        fn key_agreement(&mut self) -> ([u8; 32], Vec<u8, 128>) {
+            let (status, _) = self.send(0x06, &[0xA2, 0x01, 0x01, 0x02, 0x02], false);
+            assert_eq!(status, CTAP2_OK);
+            let device = self.storage.take_key_agreement_private().unwrap();
+            self.storage.set_key_agreement_private(device);
+            let device = SecretKey::from_bytes(&device.into()).unwrap();
+            let platform = SecretKey::from_bytes(&[0x42; 32].into()).unwrap().public_key();
+            let shared = diffie_hellman(device.to_nonzero_scalar(), platform.as_affine());
+            let mut cose = Vec::new();
+            build_cose_key_es256(&mut cose, &VerifyingKey::from(&platform)).unwrap();
+            (sha256(shared.raw_secret_bytes().as_slice()), cose)
+        }
+
+        /// getPinToken (0x05) with an arbitrary, already encrypted PIN hash.
+        fn get_pin_token_raw(&mut self, cose: &[u8], pin_hash_enc: &[u8]) -> (u8, std::vec::Vec<u8>) {
+            let mut b = Vec::<u8, 256>::new();
+            b.push_map_start(4).unwrap();
+            b.push_kv(0x01, |b| b.push_tiny(1)).unwrap();
+            b.push_kv(0x02, |b| b.push_tiny(5)).unwrap();
+            b.push_kv(0x03, |b| b.push_raw(cose)).unwrap();
+            b.push_kv(0x06, |b| b.push_bytes(pin_hash_enc)).unwrap();
+            self.send(0x06, &b, false)
+        }
+
+        fn get_pin_token(&mut self, pin: &[u8]) -> u8 {
+            let (shared, cose) = self.key_agreement();
+            let mut enc = [0u8; 16];
+            enc.copy_from_slice(&sha256(pin)[..16]);
+            aes256_cbc_encrypt(&shared, &mut enc).unwrap();
+            self.get_pin_token_raw(&cose, &enc).0
+        }
+    }
+
+    #[test]
+    fn get_pin_token_is_blocked_after_eight_wrong_pins() {
+        let mut dev = Device::new();
+        dev.set_pin();
+        assert_eq!(dev.get_pin_token(PIN), CTAP2_OK);
+        for _ in 0..7 {
+            assert_eq!(dev.get_pin_token(b"0000"), CTAP2_ERR_PIN_INVALID);
+        }
+        assert_eq!(dev.get_pin_token(b"0000"), CTAP2_ERR_PIN_BLOCKED);
+        // Even the correct PIN must not work any more.
+        assert_eq!(dev.get_pin_token(PIN), CTAP2_ERR_PIN_BLOCKED);
+        assert_eq!(dev.storage.pin_retries(), 0);
     }
 }

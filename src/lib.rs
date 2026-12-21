@@ -1,6 +1,9 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod cbor;
+#[cfg(test)]
+#[allow(dead_code)]
+mod ctap;
 pub mod otp_key;
 pub mod storage;
 
@@ -11,7 +14,7 @@ pub mod rng;
 pub mod rng {
     use core::result::Result::Ok;
     use rand_chacha::ChaCha20Rng;
-    use rand_core::{Rng, SeedableRng};
+    use rand_core::{Rng, SeedableRng, TryCryptoRng, TryRng};
 
     pub struct RngProvider {
         csprng: ChaCha20Rng,
@@ -34,4 +37,37 @@ pub mod rng {
             Ok(())
         }
     }
+
+    impl TryRng for RngProvider {
+        type Error = core::convert::Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok(self.csprng.next_u32())
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Ok(self.csprng.next_u64())
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+            self.csprng.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl TryCryptoRng for RngProvider {}
+}
+
+/// Discards defmt output so code that logs can be linked into host tests.
+#[cfg(test)]
+mod test_logger {
+    #[defmt::global_logger]
+    struct NullLogger;
+
+    unsafe impl defmt::Logger for NullLogger {
+        fn acquire() {}
+        unsafe fn flush() {}
+        unsafe fn release() {}
+        unsafe fn write(_bytes: &[u8]) {}
+    }
+
+    defmt::timestamp!("");
 }

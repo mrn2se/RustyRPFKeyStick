@@ -213,7 +213,7 @@ impl Storage {
         }
     }
 
-    fn new_empty(dev_mode: bool, key: [u8; 32]) -> Self {
+    pub(crate) fn new_empty(dev_mode: bool, key: [u8; 32]) -> Self {
         Self {
             credential_count: 0,
             dev_mode,
