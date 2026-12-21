@@ -77,6 +77,7 @@ pub const CTAP2_ERR_NO_CREDENTIALS: u8 = 0x2E;
 pub const CTAP2_ERR_PIN_INVALID: u8 = 0x31;
 pub const CTAP2_ERR_PIN_BLOCKED: u8 = 0x32;
 pub const CTAP2_ERR_PIN_AUTH_INVALID: u8 = 0x33;
+pub const CTAP2_ERR_PIN_AUTH_BLOCKED: u8 = 0x34;
 pub const CTAP2_ERR_PIN_NOT_SET: u8 = 0x35;
 pub const CTAP2_ERR_PIN_POLICY_VIOLATION: u8 = 0x37;
 pub const CTAP2_ERR_USER_ACTION_TIMEOUT: u8 = 0x2F;
@@ -530,9 +531,16 @@ impl Ctap {
             0x01 => {
                 // getRetries
                 let mut out = Vec::<u8, 512>::new();
-                out.push_map_start(1).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
+                let locked = storage.pin_needs_power_cycle();
+                out.push_map_start(1 + u8::from(locked))
+                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
                 out.push_kv(0x03, |out| out.push_tiny(storage.pin_retries()))
                     .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
+                if locked {
+                    // powerCycleState
+                    out.push_kv(0x04, |out| out.push_bool(true))
+                        .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
+                }
                 Ok(out)
             }
             0x02 => {
@@ -609,9 +617,7 @@ impl Ctap {
                 let key_agreement = request.key_agreement.ok_or(CTAP2_ERR_INVALID_CBOR)?;
                 let shared = derive_shared_secret(storage, &key_agreement)?;
 
-                if storage.pin_retries() == 0 {
-                    return Err(CTAP2_ERR_PIN_BLOCKED);
-                }
+                check_pin_attempt_allowed(storage)?;
 
                 // Verify pinUvAuthParam = authenticate(shared, newPinEnc || pinHashEnc)
                 let mut auth_data = Vec::<u8, 128>::new();
@@ -626,24 +632,7 @@ impl Ctap {
                     return Err(CTAP2_ERR_PIN_AUTH_INVALID);
                 }
 
-                // Decrement retries before verifying old PIN
-                storage.decrement_pin_retries();
-
-                // Verify old PIN hash
-                let mut hash_buf = pin_hash_enc.clone();
-                aes256_cbc_decrypt(&shared, hash_buf.as_mut_slice())
-                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-                let stored_hash = storage.pin_hash().ok_or(CTAP2_ERR_PIN_NOT_SET)?;
-                if &hash_buf.as_slice()[..16] != stored_hash.as_slice() {
-                    storage.invalidate_pin_token();
-                    if storage.pin_retries() == 0 {
-                        return Err(CTAP2_ERR_PIN_BLOCKED);
-                    }
-                    return Err(CTAP2_ERR_PIN_INVALID);
-                }
-
-                // Old PIN verified — reset retries
-                storage.reset_pin_retries();
+                verify_pin_hash(storage, &shared, &pin_hash_enc)?;
 
                 // Decrypt and validate new PIN
                 let mut pin_buf = new_pin_enc.clone();
@@ -676,28 +665,8 @@ impl Ctap {
                     return Err(CTAP2_ERR_PIN_NOT_SET);
                 }
 
-                if storage.pin_retries() == 0 {
-                    return Err(CTAP2_ERR_PIN_BLOCKED);
-                }
-
-                // Decrement retries before verifying the PIN
-                storage.decrement_pin_retries();
-
-                let mut hash_buf = pin_hash_enc.clone();
-                aes256_cbc_decrypt(&shared, hash_buf.as_mut_slice())
-                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-                let pin_hash = storage.pin_hash().ok_or(CTAP2_ERR_PIN_NOT_SET)?;
-                if &hash_buf.as_slice()[..16] != pin_hash.as_slice() {
-                    // Invalidate the current token on any wrong-PIN attempt so
-                    // it cannot be used for protected operations until the client
-                    // successfully calls getPinToken again.
-                    storage.invalidate_pin_token();
-                    if storage.pin_retries() == 0 {
-                        return Err(CTAP2_ERR_PIN_BLOCKED);
-                    }
-                    return Err(CTAP2_ERR_PIN_INVALID);
-                }
-                storage.reset_pin_retries();
+                check_pin_attempt_allowed(storage)?;
+                verify_pin_hash(storage, &shared, &pin_hash_enc)?;
 
                 // Rotate the token on each successful getPinToken call so that
                 // each authenticated session gets a fresh, unique token.
@@ -737,24 +706,8 @@ impl Ctap {
                 if !storage.pin_set() {
                     return Err(CTAP2_ERR_PIN_NOT_SET);
                 }
-                if storage.pin_retries() == 0 {
-                    return Err(CTAP2_ERR_PIN_BLOCKED);
-                }
-
-                storage.decrement_pin_retries();
-
-                let mut hash_buf = pin_hash_enc.clone();
-                aes256_cbc_decrypt(&shared, hash_buf.as_mut_slice())
-                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-                let pin_hash = storage.pin_hash().ok_or(CTAP2_ERR_PIN_NOT_SET)?;
-                if &hash_buf.as_slice()[..16] != pin_hash.as_slice() {
-                    storage.invalidate_pin_token();
-                    if storage.pin_retries() == 0 {
-                        return Err(CTAP2_ERR_PIN_BLOCKED);
-                    }
-                    return Err(CTAP2_ERR_PIN_INVALID);
-                }
-                storage.reset_pin_retries();
+                check_pin_attempt_allowed(storage)?;
+                verify_pin_hash(storage, &shared, &pin_hash_enc)?;
 
                 // Generate fresh token with requested permissions
                 let mut new_token = [0u8; 32];
@@ -1424,6 +1377,41 @@ fn generate_private_key(algorithm: SupportedAlg, rng: &mut RngProvider) -> Resul
     }
 }
 
+fn check_pin_attempt_allowed(storage: &Storage) -> Result<(), u8> {
+    if storage.pin_retries() == 0 {
+        return Err(CTAP2_ERR_PIN_BLOCKED);
+    }
+    // Keeps software from using up all retries without the user noticing.
+    if storage.pin_needs_power_cycle() {
+        return Err(CTAP2_ERR_PIN_AUTH_BLOCKED);
+    }
+    Ok(())
+}
+
+/// Compare the encrypted PIN hash with the stored one and count the attempt.
+///
+/// Call `check_pin_attempt_allowed` first.
+fn verify_pin_hash(
+    storage: &mut Storage,
+    shared: &[u8; 32],
+    pin_hash_enc: &Vec<u8, 16>,
+) -> Result<(), u8> {
+    let stored = storage.pin_hash().ok_or(CTAP2_ERR_PIN_NOT_SET)?;
+    // Count the attempt before looking at the PIN.
+    storage.decrement_pin_retries();
+    let mut hash = pin_hash_enc.clone();
+    aes256_cbc_decrypt(shared, hash.as_mut_slice()).map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
+    if hash.as_slice() == stored.as_slice() {
+        storage.reset_pin_retries();
+        return Ok(());
+    }
+    storage.record_pin_mismatch();
+    // A wrong PIN ends the session of whoever holds a token.
+    storage.invalidate_pin_token();
+    check_pin_attempt_allowed(storage)?;
+    Err(CTAP2_ERR_PIN_INVALID)
+}
+
 /// Look up a credential by ID, if it belongs to the given relying party.
 fn find_record(
     storage: &Storage,
@@ -1881,6 +1869,11 @@ mod tests {
             (r[0], r[1..].to_vec())
         }
 
+        fn power_cycle(&mut self) {
+            self.ctap = Ctap::new();
+            self.storage = self.storage.power_cycled(&mut self.rng);
+        }
+
         fn set_pin(&mut self) {
             let mut hash = [0u8; 16];
             hash.copy_from_slice(&sha256(PIN)[..16]);
@@ -2184,12 +2177,44 @@ mod tests {
         let mut dev = Device::new();
         dev.set_pin();
         assert_eq!(dev.get_pin_token(PIN), CTAP2_OK);
-        for _ in 0..7 {
-            assert_eq!(dev.get_pin_token(b"0000"), CTAP2_ERR_PIN_INVALID);
+        for retries_left in (1..8).rev() {
+            let expected = match retries_left {
+                5 | 2 => CTAP2_ERR_PIN_AUTH_BLOCKED,
+                _ => CTAP2_ERR_PIN_INVALID,
+            };
+            assert_eq!(dev.get_pin_token(b"0000"), expected);
+            assert_eq!(dev.storage.pin_retries(), retries_left);
+            if expected == CTAP2_ERR_PIN_AUTH_BLOCKED {
+                dev.power_cycle();
+            }
         }
         assert_eq!(dev.get_pin_token(b"0000"), CTAP2_ERR_PIN_BLOCKED);
         // Even the correct PIN must not work any more.
         assert_eq!(dev.get_pin_token(PIN), CTAP2_ERR_PIN_BLOCKED);
-        assert_eq!(dev.storage.pin_retries(), 0);
+        dev.power_cycle();
+        assert_eq!(dev.get_pin_token(PIN), CTAP2_ERR_PIN_BLOCKED);
+    }
+
+    #[test]
+    fn three_wrong_pins_in_a_row_lock_the_pin_until_power_up() {
+        let mut dev = Device::new();
+        dev.set_pin();
+        // A correct PIN in between starts the count again.
+        for pin in [b"0000", b"0000", b"1234", b"0000", b"0000"] {
+            dev.get_pin_token(pin);
+        }
+        assert_eq!(dev.get_pin_token(b"0000"), CTAP2_ERR_PIN_AUTH_BLOCKED);
+
+        // Further attempts are refused without using up retries.
+        assert_eq!(dev.get_pin_token(PIN), CTAP2_ERR_PIN_AUTH_BLOCKED);
+        assert_eq!(dev.storage.pin_retries(), 5);
+        let get_retries = [0xA2, 0x01, 0x01, 0x02, 0x01];
+        let retries = dev.send(0x06, &get_retries, false).1;
+        assert_eq!(retries, [0xA2, 0x03, 5, 0x04, 0xF5]);
+
+        dev.power_cycle();
+        assert_eq!(dev.get_pin_token(PIN), CTAP2_OK);
+        let retries = dev.send(0x06, &get_retries, false).1;
+        assert_eq!(retries, [0xA1, 0x03, 8]);
     }
 }

@@ -777,6 +777,7 @@ impl App {
             CTAP2_ERR_PIN_NOT_SET => message.push_str("PIN not set"),
             CTAP2_ERR_PIN_INVALID => message.push_str("PIN invalid"),
             CTAP2_ERR_PIN_BLOCKED => message.push_str("PIN blocked"),
+            CTAP2_ERR_PIN_AUTH_BLOCKED => message.push_str("Replug, retry PIN"),
             CTAP2_ERR_PIN_AUTH_ERR => message.push_str("PIN auth err"),
             CTAP2_ERR_PIN_REQUIRED => message.push_str("PIN required"),
             CTAP2_ERR_CANCELLED => message.push_str("Cancelled"),

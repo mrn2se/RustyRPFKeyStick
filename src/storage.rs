@@ -38,6 +38,9 @@ const CREDENTIAL_TAG_SIZE: usize = 16;
 const CREDENTIAL_STORAGE_SIZE: usize =
     CREDENTIAL_NONCE_SIZE + CREDENTIAL_PLAINTEXT_SIZE + CREDENTIAL_TAG_SIZE;
 
+/// Wrong PINs in a row that lock the PIN until the next power-up (CTAP 2.1 §6.5.5).
+const MAX_PIN_MISMATCHES: u8 = 3;
+
 const FLASH_BASE: u32 = 0x1000_0000;
 const FLASH_STORAGE_SIZE: usize = 32 * 1024;
 const FLASH_SLOT_COUNT: usize = 2;
@@ -98,6 +101,9 @@ pub struct Storage {
     sign_count: u32,
     pin_hash: Option<[u8; 16]>,
     pin_retries: u8,
+    /// Wrong PINs in a row since power-up.  RAM-only, so that only
+    /// unplugging the key clears it.
+    pin_mismatches: u8,
     pin_token: [u8; 32],
     /// Whether the current pin_token is valid and may be used for authentication.
     /// RAM-only (never persisted). Set to `true` by a successful getPinToken and
@@ -163,6 +169,7 @@ impl Storage {
             sign_count: 0,
             pin_hash: None,
             pin_retries: 8,
+            pin_mismatches: 0,
             pin_token: [0u8; 32],
             pin_token_valid: false,
             token_issued_at: None,
@@ -179,6 +186,13 @@ impl Storage {
     #[cfg(test)]
     pub(crate) fn new_empty(dev_mode: bool, _key: [u8; 32]) -> Self {
         Self::new_empty_with_device_key(dev_mode, device_key().unwrap())
+    }
+
+    /// The state after unplugging: saved, and loaded again.
+    #[cfg(test)]
+    pub(crate) fn power_cycled(&mut self, rng: &mut RngProvider) -> Self {
+        let (buffer, _) = self.prepare_flash_write(rng).unwrap();
+        Self::load_from_buffer(&buffer, &self.device_key).unwrap().1
     }
 
     pub fn credential_count(&self) -> u8 {
@@ -205,7 +219,17 @@ impl Storage {
 
     pub fn reset_pin_retries(&mut self) {
         self.pin_retries = 8;
+        self.pin_mismatches = 0;
         self.dirty = true;
+    }
+
+    pub fn record_pin_mismatch(&mut self) {
+        self.pin_mismatches = self.pin_mismatches.saturating_add(1);
+    }
+
+    /// Whether the key must be unplugged before the next PIN attempt.
+    pub fn pin_needs_power_cycle(&self) -> bool {
+        self.pin_mismatches >= MAX_PIN_MISMATCHES
     }
 
     pub fn decrement_pin_retries(&mut self) {
@@ -429,6 +453,7 @@ impl Storage {
         self.sign_count = 0;
         self.pin_hash = None;
         self.pin_retries = 8;
+        self.pin_mismatches = 0;
         self.pin_token = [0u8; 32];
         self.invalidate_pin_token();
         self.ka_privkey = None;
@@ -630,6 +655,7 @@ impl Storage {
                 None
             },
             pin_retries: plaintext.pin_retries,
+            pin_mismatches: 0,
             pin_token: [0u8; 32],
             pin_token_valid: false,
             token_issued_at: None,
