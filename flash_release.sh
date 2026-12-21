@@ -17,9 +17,10 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
-UNSIGNED_ELF="$REPO_ROOT/target/thumbv8m.main-none-eabihf/release/rusty_rpf_key_stick"
 PRIVATE_KEY="$REPO_ROOT/keys/signing-key.pem"
 cd "$REPO_ROOT"
+# shellcheck source=scripts/build_common.sh
+source "$REPO_ROOT/scripts/build_common.sh"
 
 if ! command -v probe-rs &>/dev/null; then
     echo "ERROR: probe-rs not found.  Install: cargo install probe-rs-tools"
@@ -35,15 +36,15 @@ if [[ -f "$PRIVATE_KEY" ]]; then
 fi
 
 echo "Step 1/2: Building firmware (release)…"
-DEFMT_LOG=off cargo build --release "$@"
+DEFMT_LOG=off build_firmware --release "$@"
 
 echo ""
 if [[ -f "$PRIVATE_KEY" ]]; then
     echo "Step 2/2: Sealing and flashing signed firmware…"
-    bash "$REPO_ROOT/scripts/seal_firmware.sh" release
+    bash "$REPO_ROOT/scripts/seal_firmware.sh" --elf "$ELF"
     bash "$REPO_ROOT/scripts/flash_signed.sh"
 else
     echo "Step 2/2: Flashing UNSIGNED firmware"
     echo "  (no keys/signing-key.pem; fine unless secure boot is on)"
-    probe-rs run --chip RP235x --protocol swd --speed 4000 "$UNSIGNED_ELF"
+    probe-rs run --chip RP235x --protocol swd --speed 4000 "$ELF"
 fi

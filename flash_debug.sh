@@ -15,16 +15,18 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$REPO_ROOT"
+# shellcheck source=scripts/build_common.sh
+source "$REPO_ROOT/scripts/build_common.sh"
 
 if ! command -v probe-rs &>/dev/null; then
     echo "ERROR: probe-rs not found.  Install: cargo install probe-rs-tools"
     exit 1
 fi
 
-echo "Building firmware (debug)…"
-cargo build "$@"
+echo "Building firmware…"
+build_firmware "$@"
 
 echo ""
 echo "Flashing via SWD — press Ctrl-C to stop the log."
 probe-rs run --chip RP235x --protocol swd \
-    "$REPO_ROOT/target/thumbv8m.main-none-eabihf/debug/rusty_rpf_key_stick"
+    "$ELF"

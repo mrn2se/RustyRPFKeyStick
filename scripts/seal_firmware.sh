@@ -16,7 +16,7 @@
 #                                   (also fed into provision_otp.sh)
 #
 # Usage:
-#   bash scripts/seal_firmware.sh [--profile debug|release]
+#   bash scripts/seal_firmware.sh [--profile debug|release | --elf FILE]
 # =============================================================================
 set -euo pipefail
 
@@ -32,19 +32,26 @@ echo "Using picotool: $PICOTOOL"
 
 # ── parse arguments ──────────────────────────────────────────────────────────
 PROFILE="release"
-for arg in "$@"; do
+ELF_IN=""
+while (( $# )); do
+    arg=$1
+    shift
     case "$arg" in
+        --elf)
+            ELF_IN="${1:?--elf needs a file}"
+            shift
+            ;;
         --profile) ;;
         debug|release) PROFILE="$arg" ;;
         -h|--help)
-            echo "Usage: $0 [--profile debug|release]"
+            echo "Usage: $0 [--profile debug|release | --elf FILE]"
             exit 0
             ;;
         *) echo "Unknown argument: $arg"; exit 1 ;;
     esac
 done
 
-ELF_IN="$REPO_ROOT/target/thumbv8m.main-none-eabihf/$PROFILE/rusty_rpf_key_stick"
+ELF_IN="${ELF_IN:-$REPO_ROOT/target/thumbv8m.main-none-eabihf/$PROFILE/rusty_rpf_key_stick}"
 ELF_SIGNED="$DIST_DIR/rusty_rpf_key_stick-signed.elf"
 OTP_JSON="$DIST_DIR/otp.json"
 PRIVATE_KEY="$KEYS_DIR/signing-key.pem"
@@ -75,7 +82,7 @@ mkdir -p "$DIST_DIR"
 # That JSON is consumed by provision_otp.sh for first-time device setup.
 
 echo ""
-echo "Sealing firmware (profile=$PROFILE)…"
+echo "Sealing firmware…"
 echo "  Input : $ELF_IN"
 echo "  Output: $ELF_SIGNED"
 echo "  OTP   : $OTP_JSON"

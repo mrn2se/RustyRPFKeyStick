@@ -21,14 +21,15 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
-ELF="$REPO_ROOT/target/thumbv8m.main-none-eabihf/release/rusty_rpf_key_stick"
 
 cd "$REPO_ROOT"
 # shellcheck source=scripts/picotool_common.sh
 source "$REPO_ROOT/scripts/picotool_common.sh"
+# shellcheck source=scripts/build_common.sh
+source "$REPO_ROOT/scripts/build_common.sh"
 
 echo "Building firmware (release)…"
-DEFMT_LOG=off cargo build --release "$@"
+DEFMT_LOG=off build_firmware --release "$@"
 
 echo ""
 require_bootsel
