@@ -4,10 +4,7 @@ edition = "2024"
 name = "rusty_rpf_key_stick"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
-exclude = ["references/", "keys/", "dist/", "testserve/", "scripts/", "*.py", "pyproject.toml"]
-
-[build-dependencies]
-regex = "1.11.0"
+exclude = ["references/", "keys/", "dist/", "testserve/", "scripts/"]
 
 [dependencies]
 cortex-m = "0.7"
@@ -61,9 +58,6 @@ opt-level = 2
 # overflowing Core 1's 64 KB stack.
 [profile.dev]
 opt-level = 1
-
-[target.riscv32imac-unknown-none-elf.dependencies]
-rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }
 
 [target."thumbv8m.main-none-eabihf".dependencies]
 rp235x-hal = { version = "0.4", features = ["rt", "critical-section-impl"] }

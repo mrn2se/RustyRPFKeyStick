@@ -1462,7 +1462,6 @@ dependencies = [
  "pio",
  "rand_chacha",
  "rand_core 0.10.1",
- "regex",
  "rp235x-hal",
  "sha2",
  "ssd1306",

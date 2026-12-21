@@ -1,4 +1,15 @@
 #!/usr/bin/env bash
+# =============================================================================
+# create_udev_rule.sh — Let normal users talk to the key and to picotool (Linux)
+# =============================================================================
+#
+# Writes /etc/udev/rules.d/70-own_pico_key.rules (needs sudo) with
+#   - a hidraw rule for the security key, so browsers and tools can use it
+#     without root (VID:PID from USB_VID/USB_PID, the last build, or the
+#     default 1209:0009), and
+#   - a rule for the RP2350 in BOOTSEL mode (2e8a:000f), so picotool can
+#     flash it without root.
+# =============================================================================
 set -e
 
 # --- settings ---
@@ -57,7 +68,7 @@ else
     fi   
 fi
 
-# 4) Final fallback to pid.codes defaults
+# 3) Final fallback to pid.codes defaults
 if [ -z "$vid" ] || [ -z "$pid" ]; then
     vid="1209"
     pid="0009"
@@ -70,6 +81,8 @@ sudo sh -c "cat > '$RULE_FILE' <<EOF
 ACTION!=\"add|change\", GOTO=\"fido_end\"
 # Own Pico Key by pid.codes
 KERNEL==\"hidraw*\", SUBSYSTEM==\"hidraw\", ATTRS{idVendor}==\"$vid\", ATTRS{idProduct}==\"$pid\", TAG+=\"uaccess\", GROUP=\"plugdev\", MODE=\"0660\"
+# RP2350 in BOOTSEL mode, for picotool
+SUBSYSTEM==\"usb\", ATTRS{idVendor}==\"2e8a\", ATTRS{idProduct}==\"000f\", TAG+=\"uaccess\", GROUP=\"plugdev\", MODE=\"0660\"
 LABEL=\"fido_end\"
 EOF"
 

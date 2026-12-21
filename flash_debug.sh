@@ -1,25 +1,30 @@
-#!/bin/bash
-# Flash and run the FIDO2 firmware in debug mode
+#!/usr/bin/env bash
+# =============================================================================
+# flash_debug.sh — Build a debug firmware, flash it via SWD and show the log
+# =============================================================================
+#
+# Needs an SWD debug probe (e.g. the Raspberry Pi Debug Probe) and probe-rs
+# (cargo install probe-rs-tools).  The defmt log is printed until Ctrl-C.
+#
+# Extra arguments go to cargo, e.g.:
+#   ./flash_debug.sh --features dev-mode
+#
+# Without a debug probe, use ./flash_usb.sh instead.
+# =============================================================================
+set -euo pipefail
 
-BINARY_PATH="./target/thumbv8m.main-none-eabihf/debug/rusty_rpf_key_stick"
+REPO_ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$REPO_ROOT"
 
-echo "========================================"
-echo "FIDO2 Security Stick - Flash & Debug"
-echo "========================================"
-echo ""
-echo "Building firmware..."
-USB_PID=0002 cargo build --target thumbv8m.main-none-eabihf 
-
-if [ $? -ne 0 ]; then
-    echo "Build failed!"
+if ! command -v probe-rs &>/dev/null; then
+    echo "ERROR: probe-rs not found.  Install: cargo install probe-rs-tools"
     exit 1
 fi
 
-echo ""
-echo "Flashing to RP2350..."
-echo "Binary: $BINARY_PATH"
-echo ""
-echo "Press Ctrl-C to stop debugging"
-echo ""
+echo "Building firmware (debug)…"
+cargo build "$@"
 
-probe-rs run --chip RP2350 --protocol swd "$BINARY_PATH"
+echo ""
+echo "Flashing via SWD — press Ctrl-C to stop the log."
+probe-rs run --chip RP235x --protocol swd \
+    "$REPO_ROOT/target/thumbv8m.main-none-eabihf/debug/rusty_rpf_key_stick"

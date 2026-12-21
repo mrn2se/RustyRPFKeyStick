@@ -118,8 +118,8 @@ $RECYCLE.BIN/
 keys/
 
 # ── Release artefacts ─────────────────────────────────────────────────────
-# Signed ELFs and OTP JSON produced by scripts/seal_firmware.sh.
-# These are derived outputs; rebuild with flash_release.sh.
+# Signed ELFs and OTP JSON produced by scripts/seal_firmware.sh, and the
+# UF2 file from build_uf2.sh.  Derived outputs; rebuild them with the scripts.
 dist/
 
 

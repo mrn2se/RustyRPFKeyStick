@@ -3,7 +3,8 @@
 # picotool_common.sh — shared picotool helpers for the provisioning scripts
 # =============================================================================
 #
-# Sourced by provision_otp.sh, lock_key_page.sh and flash_signed.sh.
+# Sourced by flash_usb.sh, provision_otp.sh, lock_key_page.sh and
+# flash_signed.sh.
 #
 # OTP writes are irreversible, so every picotool call that talks to a device
 # targets exactly one RP2350 in BOOTSEL mode (USB 2e8a:000f) by bus and
@@ -32,7 +33,10 @@ find_picotool() {
 
 PICOTOOL=${PICOTOOL:-$(find_picotool)}
 if [[ -z "$PICOTOOL" ]]; then
-    echo "ERROR: picotool not found.  See scripts/seal_firmware.sh for install instructions."
+    echo "ERROR: picotool not found."
+    echo "       Install it from https://github.com/raspberrypi/picotool (or your"
+    echo "       distribution's package), or with the Raspberry Pi Pico VS Code"
+    echo "       extension, or set PICOTOOL to its path."
     exit 1
 fi
 
@@ -102,6 +106,8 @@ require_bootsel() {
     if (( rc != 0 )) || ! pt info >/dev/null 2>&1; then
         echo "ERROR: No RP2350 in BOOTSEL mode found."
         echo "       Hold BOOTSEL, plug in USB, release BOOTSEL, then retry."
+        echo "       On Linux, picotool may also need a udev rule for 2e8a:000f"
+        echo "       (see docs/QUICKSTART.md, Troubleshooting)."
         exit 1
     fi
     if (( ${#PT_DEV[@]} )); then

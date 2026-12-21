@@ -4,19 +4,15 @@
 //! Copyright (c) 2021 rp-rs organization
 //! Copyright (c) 2025 Raspberry Pi Ltd.
 //!
-//! Set up linker scripts
+//! Build script: linker memory map, AAGUID, USB IDs and button wiring.
 
-use std::fs::{File, read_to_string};
+use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
-use regex::Regex;
 
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(rp2040)");
-    println!("cargo::rustc-check-cfg=cfg(rp2350)");
-
     // Put the linker script somewhere the linker can find it
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     println!("cargo:rustc-link-search={}", out.display());
@@ -83,47 +79,12 @@ fn main() {
     println!("cargo:rerun-if-changed=.git/refs/tags/latest_release");
     println!("cargo:rerun-if-changed=.git/packed-refs");
 
-    println!("cargo:rerun-if-changed=.pico-rs");
-    let contents = read_to_string(".pico-rs")
-        .map(|s| s.trim().to_string().to_lowercase())
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to read file: {}", e);
-            String::new()
-        });
-
     // The file `memory.x` is loaded by cortex-m-rt's `link.x` script, which
-    // is what we specify in `.cargo/config.toml` for Arm builds
-    let target;
-    if contents.contains("riscv") {
-        target = "riscv32imac-unknown-none-elf";
-    } else {
-        target = "thumbv8m.main-none-eabihf";
-    }
+    // is what we specify in `.cargo/config.toml`.
     let memory_x = include_bytes!("rp2350.x");
     let mut f = File::create(out.join("memory.x")).unwrap();
     f.write_all(memory_x).unwrap();
-    println!("cargo::rustc-cfg=rp2350");
     println!("cargo:rerun-if-changed=rp2350.x");
-
-    let re = Regex::new(r"target = .*").unwrap();
-    let config_toml = include_str!(".cargo/config.toml");
-    let result = re.replace(config_toml, format!("target = \"{}\"", target));
-    let mut f = File::create(".cargo/config.toml").unwrap();
-    f.write_all(result.as_bytes()).unwrap();
-
-    // The file `rp2350_riscv.x` is only needed for RISC-V builds.
-    // Some repository snapshots intentionally omit it because the project is
-    // currently published and tested for the Arm target only.
-    let rp2350_riscv_path = PathBuf::from("rp2350_riscv.x");
-    if let Ok(rp2350_riscv_x) = std::fs::read(&rp2350_riscv_path) {
-        let mut f = File::create(out.join("rp2350_riscv.x")).unwrap();
-        f.write_all(&rp2350_riscv_x).unwrap();
-    } else {
-        eprintln!(
-            "build.rs: optional linker script 'rp2350_riscv.x' not found; RISC-V builds are unavailable"
-        );
-    }
-    println!("cargo:rerun-if-changed=rp2350_riscv.x");
 
     println!("cargo:rerun-if-changed=build.rs");
 }
