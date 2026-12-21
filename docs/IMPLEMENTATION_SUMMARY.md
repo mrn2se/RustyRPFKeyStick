@@ -10,7 +10,6 @@ This implementation provides a functional FIDO2/CTAP2 authenticator on the RP235
 ### 1. **Core CTAP2 Protocol** (`src/ctap.rs`)
 - ✅ **authenticatorMakeCredential** - Creates new credentials with key pair generation
 - ✅ **authenticatorGetAssertion** - Signs authentication challenges with full allowList support
-- ✅ **authenticatorGetNextAssertion** - Returns additional credentials for multi-credential scenarios
 - ✅ **authenticatorGetInfo** - Returns comprehensive device capabilities
 - ✅ **authenticatorReset** - Factory reset with user presence gating
 - ✅ **Full excludeList checking** - Prevents duplicate credential creation
@@ -128,7 +127,7 @@ This implementation provides a functional FIDO2/CTAP2 authenticator on the RP235
 
 - Full FIDO2 registration flow (makeCredential with excludeList checking)
 - Full FIDO2 authentication flow (getAssertion with multi-credential support)
-- Multiple credentials per RP with getNextAssertion
+- Multiple credentials per RP: with an allowList the authenticator picks one matching credential
 - Comprehensive GetInfo response with algorithm negotiation
 - Factory reset via authenticatorReset
 - USB HID communication
@@ -150,11 +149,11 @@ This implementation provides a functional FIDO2/CTAP2 authenticator on the RP235
 2. **CBOR**: Manual encoding used for size optimization. Consider full `minicbor` integration if complexity increases.
 3. **Flash Persistence**: Flash-backed with AES-GCM and two-slot rotation; validated in current tests, but still needs more hardening for long-term production deployment (wear-leveling, rollback resistance, power-fail validation).
 4. **Secure Boot**: Disabled for development. Enable for production deployment.
-5. **Multi-credential support**: Fully functional with allowList iteration and getNextAssertion implementation.
+5. **Multi-credential support**: Fully functional with allowList iteration; with an allowList the authenticator picks one matching credential.
 
 ## Next Steps for Production
 
-1. ✅ COMPLETED: Implement full allowList iteration and `authenticatorGetNextAssertion`; advertise limits in GetInfo.
+1. ✅ COMPLETED: Implement full allowList iteration; advertise limits in GetInfo.
 2. ✅ COMPLETED: Add comprehensive GetInfo response with algorithms, transports, and capacity limits.
 3. Add PIN/UV protocol v2 with token expiration/permissions; improve token security model.
 4. Assign a production AAGUID and add attestation key + certificate chain (packed format).

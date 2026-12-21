@@ -44,7 +44,7 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
 
 - [x] **T1.5: Add Missing Error Codes** (partial) ✅
   - File: `src/ctap.rs`
-  - Status: `CTAP2_ERR_INVALID_OPTION` now returned when `uv=true` option is requested but no PIN is set (makeCredential §6.1 and getAssertion §6.2). `CTAP2_ERR_NOT_ALLOWED` correctly returned in getNextAssertion when no pending assertions. `CTAP2_ERR_KEY_STORE_FULL` returned when credential store is full. Remaining: `CTAP2_ERR_MISSING_PARAMETER`/`CTAP2_ERR_CBOR_UNEXPECTED_TYPE` still use generic `INVALID_CBOR`.
+  - Status: `CTAP2_ERR_INVALID_OPTION` now returned when `uv=true` option is requested but no PIN is set (makeCredential §6.1 and getAssertion §6.2). `CTAP2_ERR_NOT_ALLOWED` correctly returned for getNextAssertion. `CTAP2_ERR_KEY_STORE_FULL` returned when credential store is full. Remaining: `CTAP2_ERR_MISSING_PARAMETER`/`CTAP2_ERR_CBOR_UNEXPECTED_TYPE` still use generic `INVALID_CBOR`.
   - Impact: HIGH - Proper error reporting
 
 - [x] **T1.6: Implement User Action Timeout** ✅ COMPLETED
@@ -111,13 +111,13 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
 
 - [x] **T2.1: Implement Full allowList Processing** ✅ COMPLETED
   - File: `src/ctap.rs` (getAssertion function)
-  - Status: Entire allowList parsed; all matching RP credentials collected and counted for multi-assertion.
+  - Status: Entire allowList parsed; the first credential of the RP is used.
   - Impact: HIGH - Multiple credentials per RP now supported
 
 - [x] **T2.2: Implement authenticatorGetNextAssertion** ✅ COMPLETED
   - File: `src/ctap.rs`
-  - Status: CTAP_CMD_GET_NEXT_ASSERTION implemented with pending list and original clientDataHash reuse.
-  - Impact: HIGH - Required for multiple credentials per RP
+  - Status: Returns `NOT_ALLOWED`. The command only follows a getAssertion without allowList, which needs discoverable credentials (CTAP 2.1 §6.2.2 step 11). Implement it together with resident keys.
+  - Impact: none until discoverable credentials exist
 
 - [x] **T2.3: Expand GetInfo Response** ✅ COMPLETED
   - File: `src/ctap.rs` (GetInfoResponse struct)
@@ -211,11 +211,8 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - WebAuthn Ref: §6.5 (attestation), §8.2 (packed format)
   - Options: Start with self-attestation, move to basic attestation with certificate
 
-- [ ] **T4.5: Implement Stateful Operation Cleanup**
-  - File: `src/app.rs`, `src/ctap.rs`
-  - Issue: State never times out
-  - Fix: Add 30-second timer for stateful operations
-  - Impact: MEDIUM - Resource leak prevention
+- [x] **T4.5: Implement Stateful Operation Cleanup** ✅ NOT NEEDED
+  - Status: No command leaves state behind for a following one. Needed again once getNextAssertion is implemented for discoverable credentials.
 
 ---
 

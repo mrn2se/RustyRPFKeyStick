@@ -82,7 +82,7 @@ flowchart TD
     E -- 0x04 getInfo --> I[handle_get_info]
     E -- 0x06 clientPIN --> J[handle_client_pin]
     E -- 0x07 reset --> K[handle_reset]
-    E -- 0x08 getNextAssertion --> H[handle_get_next_assertion]
+    E -- 0x08 getNextAssertion --> H[Return CTAP2_ERR_NOT_ALLOWED]
     E -- Other --> L[Return CTAP2_ERR_INVALID_COMMAND]
 
     F --> M{Result ==\nUP_REQUIRED?}
@@ -155,8 +155,7 @@ flowchart TD
     M --> N[Increment signature counter\nin storage]
     N --> O[Build authenticatorData\nRPIDHash + flags + counter]
     O --> P[Sign clientDataHash || authenticatorData\nwith stored private key]
-    P --> Q[Save remaining matched creds\nfor getNextAssertion]
-    Q --> R[Encode CBOR response\nauthData, signature, user, credentialId]
+    P --> R[Encode CBOR response\nauthData, signature, user, credentialId]
     R --> S([Return response bytes])
 ```
 

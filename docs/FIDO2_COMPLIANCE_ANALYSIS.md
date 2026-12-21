@@ -144,7 +144,7 @@ Section 6.7 - authenticatorReset implemented in `src/ctap.rs` with user presence
 
 | Command | Code | Status | Impact |
 |---------|------|--------|--------|
-| **authenticatorGetNextAssertion** | 0x08 | ✅ Implemented | **HIGH** - Multiple credentials per RP now supported |
+| **authenticatorGetNextAssertion** | 0x08 | ➖ Not applicable | Only follows a getAssertion without allowList, which needs discoverable credentials; returns `NOT_ALLOWED` |
 | **authenticatorBioEnrollment** | 0x09 | ❌ Missing | LOW - Biometric not planned |
 | **authenticatorCredentialManagement** | 0x0A | ❌ Missing | **MEDIUM** - Cannot enumerate/manage credentials |
 | **authenticatorSelection** | 0x0B | ❌ Missing | LOW - Platform selection not needed |

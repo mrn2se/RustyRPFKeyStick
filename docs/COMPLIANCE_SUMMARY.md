@@ -15,7 +15,7 @@
 - **Storage:** AES-256-GCM encrypted credential storage with flash persistence
 - **User Presence:** Physical button confirmation with 30s timeout
 - **Signature Counter:** Persistent, monotonic counter for clone detection
-- **Multi-Credential Support:** Full allowList/excludeList processing with getNextAssertion
+- **Multi-Credential Support:** Full allowList/excludeList processing; with an allowList the authenticator picks one matching credential
 - **Random Number Generation:** TRNG-seeded ChaCha20 with health tests enabled
 - **USB Transport:** CTAPHID protocol with packet assembly/fragmentation
 

@@ -119,7 +119,7 @@ client such as [python-fido2](https://github.com/Yubico/python-fido2).
 ## 🚀 Features
 
 ### ✅ Implemented
-- **Core CTAP2 Commands:** authenticatorMakeCredential, authenticatorGetAssertion, authenticatorGetInfo, authenticatorReset, authenticatorGetNextAssertion
+- **Core CTAP2 Commands:** authenticatorMakeCredential, authenticatorGetAssertion, authenticatorGetInfo, authenticatorReset
 - **CTAPHID Transport:** Full USB HID support with packet assembly
 - **Cryptography:** ECDSA P-256 and Ed25519 signatures, SHA-256 hashing, AES-256-GCM encryption
 - **User Presence:** Physical button confirmation
@@ -127,7 +127,7 @@ client such as [python-fido2](https://github.com/Yubico/python-fido2).
 - **USB Transport:** Configurable VID/PID (default: pid.codes 0x1209:0x0009); override with `USB_VID`/`USB_PID` env vars
 - **Storage:** AES-256-GCM encrypted credential storage (up to 16 credentials), flash-backed with two-slot rotation
 - **TRNG:** Health tests enabled (VN/CRNGT/autocorr), ChaCha20 CSPRNG seeded from hardware
-- **Multi-credential:** Full allowList/excludeList processing, getNextAssertion for multiple credentials per RP
+- **Multi-credential:** Full allowList/excludeList processing
 
 ### ⚠️ In Development
 - Full CBOR extension support

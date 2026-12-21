@@ -175,20 +175,12 @@ impl CredentialRecord {
 
 pub struct Ctap {
     user_present: bool,
-    pending_assertions: Vec<Vec<u8, 64>, 8>,
-    pending_client_data_hash: Option<[u8; 32]>,
-    pending_up: bool,
-    pending_uv_verified: bool,
 }
 
 impl Ctap {
     pub fn new() -> Self {
         Self {
             user_present: false,
-            pending_assertions: Vec::new(),
-            pending_client_data_hash: None,
-            pending_up: false,
-            pending_uv_verified: false,
         }
     }
 
@@ -237,15 +229,11 @@ impl Ctap {
                     }
                 }
             }
-            CTAP_CMD_GET_NEXT_ASSERTION => match self.get_next_assertion(storage) {
-                Ok(response) => {
-                    let _ = out.push(CTAP2_OK);
-                    let _ = out.extend_from_slice(&response);
-                }
-                Err(err) => {
-                    let _ = out.push(err);
-                }
-            },
+            CTAP_CMD_GET_NEXT_ASSERTION => {
+                // Only follows a getAssertion without allowList, which needs
+                // discoverable credentials.
+                let _ = out.push(CTAP2_ERR_NOT_ALLOWED);
+            }
             CTAP_CMD_GET_INFO => {
                 // authenticatorGetInfo
                 let _ = out.push(CTAP2_OK);
@@ -394,15 +382,11 @@ impl Ctap {
     }
 
     fn get_assertion(
-        &mut self,
+        &self,
         cbor_data: &[u8],
         storage: &mut Storage,
         current_time: Instant,
     ) -> Result<Vec<u8, 512>, u8> {
-        self.pending_assertions.clear();
-        self.pending_client_data_hash = None;
-        self.pending_uv_verified = false;
-
         let mut decoder = Decoder::new(cbor_data);
         let request = parse_get_assertion(&mut decoder).ok_or(CTAP2_ERR_INVALID_CBOR)?;
 
@@ -445,36 +429,16 @@ impl Ctap {
 
         let rp_id_hash = sha256(request.rp_id.as_slice());
 
-        let mut matches: Vec<Vec<u8, 64>, 8> = Vec::new();
+        // With an allowList the authenticator picks one matching credential
+        // and leaves numberOfCredentials out (CTAP 2.1 §6.2.2 step 11).
+        let mut selected = None;
         for cred_id in request.allow_list.iter() {
-            if let Some(stored) = storage
-                .find_credential(cred_id)
-                .map_err(|_| CTAP2_ERR_INVALID_CBOR)?
-            {
-                if let Some(rec) = CredentialRecord::from_slice(stored.as_slice()) {
-                    if rec.rp_id_hash == rp_id_hash {
-                        let mut id_copy = Vec::<u8, 64>::new();
-                        let _ = id_copy.extend_from_slice(cred_id);
-                        let _ = matches.push(id_copy);
-                    }
-                }
+            if let Some(record) = find_record(storage, cred_id, &rp_id_hash)? {
+                selected = Some((cred_id, record));
+                break;
             }
         }
-
-        if matches.is_empty() {
-            return Err(CTAP2_ERR_NO_CREDENTIALS);
-        }
-
-        let total = matches.len() as u8;
-        let cred_id = matches[0].as_slice();
-
-        let stored = storage
-            .find_credential(cred_id)
-            .map_err(|_| CTAP2_ERR_INVALID_CBOR)?
-            .ok_or(CTAP2_ERR_NO_CREDENTIALS)?;
-
-        let record =
-            CredentialRecord::from_slice(stored.as_slice()).ok_or(CTAP2_ERR_INVALID_CBOR)?;
+        let (cred_id, record) = selected.ok_or(CTAP2_ERR_NO_CREDENTIALS)?;
         let algorithm =
             SupportedAlg::from_cose_id(record.algorithm).ok_or(CTAP2_ERR_INVALID_CBOR)?;
         let private_key = record.private_key;
@@ -519,98 +483,7 @@ impl Ctap {
             cred_id,
             &auth_data,
             signature_bytes.as_slice(),
-            total,
         );
-
-        self.pending_assertions.clear();
-        for extra in matches.iter().skip(1) {
-            let mut copy = Vec::<u8, 64>::new();
-            let _ = copy.extend_from_slice(extra.as_slice());
-            let _ = self.pending_assertions.push(copy);
-        }
-        if self.pending_assertions.is_empty() {
-            self.pending_client_data_hash = None;
-            self.pending_uv_verified = false;
-        } else {
-            self.pending_client_data_hash = Some(request.client_data_hash);
-            self.pending_up = up;
-            self.pending_uv_verified = uv_verified;
-        }
-
-        Ok(response)
-    }
-
-    fn get_next_assertion(&mut self, storage: &mut Storage) -> Result<Vec<u8, 512>, u8> {
-        if self.pending_up && !self.user_present {
-            warn!("CTAP: getNextAssertion denied (no user presence)");
-            return Err(CTAP2_ERR_UP_REQUIRED);
-        }
-
-        let client_data_hash = self.pending_client_data_hash.ok_or(CTAP2_ERR_NOT_ALLOWED)?;
-
-        let next_id = self.pending_assertions.pop().ok_or(CTAP2_ERR_NOT_ALLOWED)?;
-
-        let stored = storage
-            .find_credential(next_id.as_slice())
-            .map_err(|_| CTAP2_ERR_INVALID_CBOR)?
-            .ok_or(CTAP2_ERR_NO_CREDENTIALS)?;
-
-        let record =
-            CredentialRecord::from_slice(stored.as_slice()).ok_or(CTAP2_ERR_INVALID_CBOR)?;
-        let algorithm =
-            SupportedAlg::from_cose_id(record.algorithm).ok_or(CTAP2_ERR_INVALID_CBOR)?;
-        let private_key = record.private_key;
-        let rp_id_hash = record.rp_id_hash;
-
-        let mut auth_data = Vec::<u8, 256>::new();
-        let sign_count = storage.next_sign_count();
-        let uv_verified = self.pending_uv_verified;
-        let _ = self.build_authenticator_data(
-            &mut auth_data,
-            false,
-            &rp_id_hash,
-            sign_count,
-            self.pending_up,
-            uv_verified,
-        );
-
-        let mut to_sign = Vec::<u8, 512>::new();
-        let _ = to_sign.extend_from_slice(&auth_data);
-        let _ = to_sign.extend_from_slice(&client_data_hash);
-        let mut signature_bytes = Vec::<u8, 128>::new();
-        match algorithm {
-            SupportedAlg::Es256 => {
-                let signing_key = SigningKey::from_bytes(&private_key.into())
-                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-                let signature: Signature = signing_key.sign(&to_sign);
-                let sig_der = signature.to_der();
-                signature_bytes
-                    .extend_from_slice(sig_der.as_bytes())
-                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-            }
-            SupportedAlg::Ed25519 => {
-                let signing_key = Ed25519SigningKey::from_bytes(&private_key);
-                let sig: Ed25519Signature = signing_key.sign(&to_sign);
-                signature_bytes
-                    .extend_from_slice(&sig.to_bytes())
-                    .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
-            }
-        }
-
-        let mut response = Vec::<u8, 512>::new();
-        let remaining = self.pending_assertions.len() as u8 + 1;
-        let _ = self.build_get_assertion_response(
-            &mut response,
-            next_id.as_slice(),
-            &auth_data,
-            signature_bytes.as_slice(),
-            remaining,
-        );
-
-        if self.pending_assertions.is_empty() {
-            self.pending_client_data_hash = None;
-            self.pending_uv_verified = false;
-        }
 
         Ok(response)
     }
@@ -1019,11 +892,10 @@ impl Ctap {
         cred_id: &[u8],
         auth_data: &[u8],
         signature: &[u8],
-        num_creds: u8,
     ) -> Result<(), ()> {
         // Simplified CBOR response (manual encoding)
-        // Map with 4 elements
-        out.push_map_start(4)?;
+        // Map with 3 elements
+        out.push_map_start(3)?;
 
         // Key 1: credential
         out.push_kv(0x01, |out| {
@@ -1038,9 +910,6 @@ impl Ctap {
 
         // Key 3: signature (algorithm-dependent encoding)
         out.push_kv(0x03, |out| out.push_bytes(signature))?;
-
-        // Key 5: numberOfCredentials
-        out.push_kv(0x05, |out| out.push_tiny(num_creds))?;
 
         Ok(())
     }
@@ -2209,6 +2078,34 @@ mod tests {
 
         let body = get_assertion_body("example.com", &[&id], 1, &option(0x05, "uv", true));
         assert_eq!(dev.send(0x02, &body, true).0, CTAP2_ERR_PIN_REQUIRED);
+    }
+
+    #[test]
+    fn one_button_press_covers_an_allow_list_with_several_matches() {
+        let mut dev = Device::new();
+        let other = register(&mut dev, "other.example");
+        let a = register(&mut dev, "example.com");
+        let ed25519 = make_credential_body("example.com", -8, 0, &[]);
+        let b = attested_credential(&auth_data(&dev.send(0x01, &ed25519, true).1)).0;
+        assert_ne!(a, b);
+
+        let body = get_assertion_body("example.com", &[&other, &b, &a], 0, &[]);
+        let (status, r) = dev.send(0x02, &body, true);
+        assert_eq!(status, CTAP2_OK);
+        // Three entries: no numberOfCredentials.
+        let mut dec = Decoder::new(&r);
+        assert_eq!(dec.map().unwrap(), Some(3));
+        assert_eq!(dec.u64().unwrap(), 0x01);
+        assert_eq!(parse_credential_descriptor_id(&mut dec), b);
+
+        // Nothing is left for getNextAssertion, and it asks for no button.
+        assert_eq!(dev.send(0x08, &[], false).0, CTAP2_ERR_NOT_ALLOWED);
+    }
+
+    fn parse_credential_descriptor_id(dec: &mut Decoder<'_>) -> std::vec::Vec<u8> {
+        dec.map().unwrap();
+        assert_eq!(dec.str().unwrap(), "id");
+        dec.bytes().unwrap().to_vec()
     }
 
     #[test]
