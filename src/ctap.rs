@@ -1249,6 +1249,16 @@ fn parse_get_assertion(decoder: &mut Decoder<'_>) -> Option<GetAssertionRequest>
     })
 }
 
+/// Read a byte string that must be exactly `N` bytes long.
+fn exact_bytes<const N: usize>(decoder: &mut Decoder<'_>) -> Option<Vec<u8, N>> {
+    let bytes = decoder.bytes().ok()?;
+    if bytes.len() != N {
+        warn!("CTAP: expected {} bytes, got {}", N, bytes.len());
+        return None;
+    }
+    Vec::from_slice(bytes).ok()
+}
+
 fn parse_client_pin(decoder: &mut Decoder<'_>) -> Option<ClientPinRequest> {
     let mut pin_protocol: Option<u8> = None;
     let mut sub_command: Option<u8> = None;
@@ -1272,22 +1282,13 @@ fn parse_client_pin(decoder: &mut Decoder<'_>) -> Option<ClientPinRequest> {
                 key_agreement = parse_cose_key(dec);
             }
             0x04 => {
-                let bytes = dec.bytes().ok()?;
-                let mut v = Vec::<u8, 16>::new();
-                let _ = v.extend_from_slice(bytes);
-                pin_auth = Some(v);
+                pin_auth = Some(exact_bytes::<16>(dec)?);
             }
             0x05 => {
-                let bytes = dec.bytes().ok()?;
-                let mut v = Vec::<u8, 64>::new();
-                let _ = v.extend_from_slice(bytes);
-                new_pin_enc = Some(v);
+                new_pin_enc = Some(exact_bytes::<64>(dec)?);
             }
             0x06 => {
-                let bytes = dec.bytes().ok()?;
-                let mut v = Vec::<u8, 16>::new();
-                let _ = v.extend_from_slice(bytes);
-                pin_hash_enc = Some(v);
+                pin_hash_enc = Some(exact_bytes::<16>(dec)?);
             }
             0x09 => {
                 permissions = Some(dec.u8().ok()?);
@@ -2110,6 +2111,18 @@ mod tests {
         VerifyingKey::from(&public)
             .verify(&signed, &Signature::from_der(&map_bytes(&r, 0x03)).unwrap())
             .unwrap();
+    }
+
+    #[test]
+    fn pin_hash_of_wrong_length_is_rejected() {
+        let mut dev = Device::new();
+        dev.set_pin();
+        for len in [0, 15, 17, 32] {
+            let (_, cose) = dev.key_agreement();
+            let (status, _) = dev.get_pin_token_raw(&cose, &[0u8; 32][..len]);
+            assert_eq!(status, CTAP2_ERR_INVALID_CBOR, "length {len}");
+        }
+        assert_eq!(dev.storage.pin_retries(), 8);
     }
 
     #[test]
