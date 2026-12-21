@@ -14,7 +14,7 @@ covered in [SECURE_BOOT.md](./SECURE_BOOT.md) once you want it.
 | Part | Notes |
 |------|-------|
 | RP2350 board | e.g. Waveshare RP2350-Zero or Raspberry Pi Pico 2. RP2040 boards (Pico 1) do **not** work. |
-| SSD1306 OLED, 128×64, I²C | **Required**: the firmware currently stops during start-up if no display answers. |
+| SSD1306 OLED, 128×64, I²C | Optional: without it, the LED shows when to press the button. |
 | Push button (or a touch module) | Confirms each registration and login ("user presence"). |
 | USB cable | Data cable, not charge-only. |
 | Linux, macOS or Windows computer | Commands below are for Linux/macOS shells. |
@@ -23,7 +23,7 @@ A debug probe is **not** needed.
 
 ## 2. Wire it up
 
-### Display
+### Display (optional)
 
 | OLED pin | RP2350 GPIO |
 |----------|-------------|
@@ -35,12 +35,14 @@ A debug probe is **not** needed.
 The firmware powers the display from GPIO12/13, so a module whose pins read
 `GND VCC SCL SDA` can sit directly on four neighbouring pins GPIO13…GPIO10
 if your board has them next to each other.  You can also wire VCC to 3V3 and
-GND to GND instead.
+GND to GND instead.  Other pins are possible, see the
+[README](../README.md#display-wiring).
 
 ### Button
 
 The easiest setup is a plain push button between a free GPIO and GND.  Pick
-any GPIO except 10–13 and 16 (display and LED).  In this guide we use
+any GPIO except 10–13 and 16 (display and LED; without a display, 10–13 are
+free if you build with `OLED=none`).  In this guide we use
 **GPIO15**; you tell the firmware about it when you build (step 4).
 
 ```
@@ -104,6 +106,9 @@ Keep this terminal open: the flash scripts in step 5 use these settings.
 With the default touch module on GPIO27–29 you can skip this step.  The full
 list of options is in the [README](../README.md#button-wiring).
 
+Without a display nothing needs to be set: the firmware notices that none is
+connected.
+
 ### Normal build or dev-mode?
 
 | | Normal build (recommended) | dev-mode |
@@ -157,7 +162,7 @@ another computer and flash from there: copying needs no tools.
 
 After a few seconds:
 
-- the display shows **rustyRPFkey Stick**, **Waiting...** and the number of
+- the display (if any) shows **rustyRPFkey Stick**, **Waiting...** and the number of
   stored credentials (`Creds: 0`),
 - the LED (if any) is dim green,
 - the computer sees a new USB device `rustyRPFkey` (ID `1209:0009`).
@@ -197,7 +202,7 @@ Open <http://localhost:8000/fido2_demo.html> (it must be `localhost`, not
 | `No RP2350 in BOOTSEL mode found` | Put the board into BOOTSEL mode again (step 5).  On Linux, run `./scripts/create_udev_rule.sh` so picotool may access the board without root. |
 | `picotool not found` | Install picotool (step 3) or set `PICOTOOL=/path/to/picotool`. |
 | No `RP2350` drive appears | Use a data USB cable; hold BOOT *before* plugging in. |
-| Display stays dark, no USB device | Check the display wiring; without a display the firmware stops at start-up. |
+| Display stays dark, but the key works | The firmware found no display at power-up.  Check the wiring and the `OLED_*` settings, then replug the key. |
 | Browser says no key found / key not allowed (Linux) | Run `./scripts/create_udev_rule.sh`, then replug the key. |
 | "Press button" never ends, or it times out | Check the button GPIO and the `BUTTON_*` settings you built with; for a button to GND use `BUTTON_ACTIVE=low`. |
 | Login fails after unplugging | You built with `dev-mode`; credentials are kept only in RAM there. |

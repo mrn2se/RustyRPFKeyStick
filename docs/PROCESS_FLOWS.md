@@ -30,7 +30,7 @@ flowchart TD
     E --> F0[Core 0: App::init]
     F0 --> G0[Init watchdog + clocks]
     G0 --> H0[Init USB HID device]
-    H0 --> I0[Init OLED display via I2C]
+    H0 --> I0[Init OLED display via I2C, if there is one]
     I0 --> J0[Init GPIO button + WS2812 LED]
     J0 --> K0[Init timer]
     K0 --> L0{CORE1_READY?}

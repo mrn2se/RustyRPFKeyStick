@@ -20,7 +20,7 @@ use crate::multicore::{
     MSG_RESP_ERROR, MSG_RESP_FLASH_WRITTEN, MSG_RESP_FLUSHED, MSG_RESP_USER_ABSENT,
     MSG_RESP_USER_PRESENT, MSG_TYPE_MASK, SHARED_STATE, startup_error,
 };
-use crate::ui::Ui;
+use crate::ui::{Ui, select_i2c};
 use crate::usb_ctap::UsbCtap;
 use core::sync::atomic::Ordering;
 use cortex_m::asm::sev;
@@ -99,7 +99,7 @@ impl App {
     /// it needs because main's pac is partially moved after multicore setup.
     ///
     /// Peripheral distribution:
-    /// - Core 0 (App): USB, USB_DPRAM, TIMER0, IO_BANK0, PADS_BANK0, I2C1, PIO0,
+    /// - Core 0 (App): USB, USB_DPRAM, TIMER0, IO_BANK0, PADS_BANK0, I2C0/1, PIO0,
     ///   WATCHDOG, XOSC, CLOCKS, PLL_SYS, PLL_USB, SIO (for GPIO), RESETS
     /// - Core 1 (SecurityCore): TRNG
     ///
@@ -142,8 +142,15 @@ impl App {
         info!("Core 0: GPIO pins initialized");
 
         // Initialize UI (display + button)
-        info!("Initializing display...");
-        let mut ui = Ui::init(pins, pac.I2C1, pac.PIO0, &mut pac.RESETS, &clocks);
+        info!("Initializing UI...");
+        let mut ui = Ui::init(
+            pins,
+            select_i2c(pac.I2C0, pac.I2C1),
+            pac.PIO0,
+            &mut pac.RESETS,
+            &clocks,
+            &timer,
+        );
         ui.show_status("rustyRPFkey Stick", "Starting..", None);
         ui.set_led_idle();
 

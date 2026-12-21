@@ -9,6 +9,7 @@ use embedded_graphics::{
     prelude::*,
     text::{Baseline, Text},
 };
+use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal::i2c::I2c;
 use ssd1306::{I2CDisplayInterface, Ssd1306, prelude::*};
@@ -19,28 +20,29 @@ use pio::{PioVersion, Program, SideSet, Wrap};
 use rp235x_hal as hal;
 use rp235x_hal::clocks::Clock;
 
+/// Display and button wiring, chosen at build time (see `wiring_config` in
+/// build.rs).
+mod wiring_config {
+    use rp235x_hal as hal;
+
+    /// A pin as `Pins::new` hands it out.
+    type DefaultPin<I> = hal::gpio::Pin<I, hal::gpio::FunctionNull, hal::gpio::PullDown>;
+    type Led = hal::gpio::bank0::Gpio16;
+
+    include!(concat!(env!("OUT_DIR"), "/wiring_config.rs"));
+}
+pub use wiring_config::select_i2c;
+use wiring_config::*;
+
+type I2cPin<I> = hal::gpio::Pin<I, hal::gpio::FunctionI2c, hal::gpio::PullUp>;
+type OledBus = hal::I2C<OledI2c, (I2cPin<OledSda>, I2cPin<OledScl>), hal::i2c::Controller>;
+
 /// Display resources
 pub type DisplayType = Ssd1306<
-    I2CInterface<
-        hal::I2C<
-            hal::pac::I2C1,
-            (
-                hal::gpio::Pin<hal::gpio::bank0::Gpio10, hal::gpio::FunctionI2c, hal::gpio::PullUp>,
-                hal::gpio::Pin<hal::gpio::bank0::Gpio11, hal::gpio::FunctionI2c, hal::gpio::PullUp>,
-            ),
-            hal::i2c::Controller,
-        >,
-    >,
+    I2CInterface<OledBus>,
     DisplaySize128x64,
     ssd1306::mode::BufferedGraphicsMode<DisplaySize128x64>,
 >;
-
-/// Button wiring, chosen at build time (see `button_config` in build.rs).
-mod button_config {
-    use rp235x_hal as hal;
-    include!(concat!(env!("OUT_DIR"), "/button_config.rs"));
-}
-use button_config::*;
 
 /// Button input pin type.  The GPIO number is a build-time setting, so the
 /// pin is a dynamic one.
@@ -55,8 +57,7 @@ pub type ButtonType = hal::gpio::Pin<
 /// # Safety
 /// No other handle to this GPIO may exist.  `Ui::init` guarantees this: it
 /// drops every typed `Pins` handle except the display and LED pins before
-/// calling this, and build.rs rejects button GPIOs that overlap with each
-/// other or with the display and LED pins.
+/// calling this, and build.rs rejects GPIOs that are used twice.
 unsafe fn take_gpio(
     num: u8,
 ) -> hal::gpio::Pin<hal::gpio::DynPinId, hal::gpio::DynFunction, hal::gpio::DynPullType> {
@@ -68,7 +69,7 @@ unsafe fn take_gpio(
     }
 }
 
-/// Drive a button supply GPIO to a fixed level.
+/// Drive a supply GPIO of the display or button to a fixed level.
 fn drive_gpio(num: u8, high: bool) {
     // Safety: see `take_gpio`.
     let pin = unsafe { take_gpio(num) };
@@ -83,8 +84,43 @@ fn drive_gpio(num: u8, high: bool) {
     }
 }
 
+/// Find and start the display.  Returns `None` if none answers; the key works
+/// without it, and the LED still shows its state.
+fn init_display(
+    mut i2c: OledBus,
+    timer: &hal::Timer<hal::timer::CopyableTimer0>,
+) -> Option<DisplayType> {
+    // The display may just have been switched on; give it 100 ms to answer.
+    // Probe with a read: rp235x-hal 0.4 does not report a missing device on a
+    // write, and a later write could then wait forever.
+    let address = (0..10).find_map(|_| {
+        let found = [0x3C, 0x3D]
+            .into_iter()
+            .find(|&addr| i2c.read(addr, &mut [0]).is_ok());
+        if found.is_none() {
+            timer.clone().delay_ms(10);
+        }
+        found
+    });
+    let Some(address) = address else {
+        warn!("No display found, continuing without it");
+        return None;
+    };
+    info!("Found display at I2C address 0x{:02X}", address);
+
+    let interface = I2CDisplayInterface::new_custom_address(i2c, address);
+    let mut display = Ssd1306::new(interface, DisplaySize128x64, DisplayRotation::Rotate0)
+        .into_buffered_graphics_mode();
+    if display.init().is_err() || display.flush().is_err() {
+        warn!("Display does not start, continuing without it");
+        return None;
+    }
+    Some(display)
+}
+
 pub struct Ui {
-    display: DisplayType,
+    /// `None` if the build has no display or none is connected.
+    display: Option<DisplayType>,
     button: ButtonType,
     led: Ws2812,
 }
@@ -174,81 +210,37 @@ impl Ws2812 {
 impl Ui {
     pub fn init(
         pins: hal::gpio::Pins,
-        pac_i2c1: hal::pac::I2C1,
+        oled_i2c: OledI2c,
         pac_pio0: hal::pac::PIO0,
         pac_resets: &mut hal::pac::RESETS,
         clocks: &hal::clocks::ClocksManager,
+        timer: &hal::Timer<hal::timer::CopyableTimer0>,
     ) -> Self {
         // Keep only the typed pins used below; the other handles are dropped
-        // here so the button GPIOs can be taken by number (see `take_gpio`).
-        let (gpio10, gpio11, gpio12, gpio13, gpio16) = {
-            let hal::gpio::Pins {
-                gpio10,
-                gpio11,
-                gpio12,
-                gpio13,
-                gpio16,
-                ..
-            } = pins;
-            (gpio10, gpio11, gpio12, gpio13, gpio16)
+        // here so the other GPIOs can be taken by number (see `take_gpio`).
+        let (sda, scl, led_pin) = split_pins(pins);
+
+        let display = if OLED_ENABLED {
+            if let Some(num) = OLED_GND_GPIO {
+                drive_gpio(num, false);
+            }
+            if let Some(num) = OLED_VCC_GPIO {
+                drive_gpio(num, true);
+            }
+            let i2c = hal::I2C::new_controller(
+                oled_i2c,
+                sda.reconfigure(),
+                scl.reconfigure(),
+                hal::fugit::RateExtU32::kHz(400),
+                pac_resets,
+                clocks.peripheral_clock.freq(),
+            );
+            init_display(i2c, timer)
+        } else {
+            // The button may use these pins.
+            drop((sda, scl));
+            None
         };
-
-        // Configure I2C pins for I2C1
-        // SDA = GP10, SCL = GP11
-        let sda_pin = gpio10.reconfigure::<hal::gpio::FunctionI2c, hal::gpio::PullUp>();
-        let scl_pin = gpio11.reconfigure::<hal::gpio::FunctionI2c, hal::gpio::PullUp>();
-
-        let mut display_gnd = gpio13.into_push_pull_output();
-        let mut display_vcc = gpio12.into_push_pull_output();
-        display_gnd.set_low().unwrap(); // Connect GND
-        display_vcc.set_high().unwrap(); // Connect VCC
-
-        // Initialize I2C1
-        let mut i2c = hal::I2C::i2c1(
-            pac_i2c1,
-            sda_pin,
-            scl_pin,
-            hal::fugit::RateExtU32::kHz(400),
-            pac_resets,
-            &clocks.peripheral_clock,
-        );
-
-        let probe_addresses = [0x3C, 0x3D];
-        let mut address = 0x3C;
-
-        // check if a simple i2c read command gets a response from the display at either address
-        for &addr in &probe_addresses {
-            // Try to read a byte from the display's address; if it fails, we assume the address is not present
-            if i2c.read(addr, &mut [0]).is_ok() {
-                address = addr;
-                info!("Found display at I2C address 0x{:02X}", addr);
-                break;
-            }
-        }
-
-        // check all addresses from 0x08 to 0x77 to see if any other devices respond, and log them for debugging
-        for addr_probe in 0x08..=0x77 {
-            // NOTE: Avoid reserved addresses (0x00–0x07 and 0x78–0x7F).
-            let probe = i2c.write(addr_probe as u8, &[]);
-
-            if probe.is_ok() {
-                info!("Found I2C device at 0x{:02X}", addr_probe);
-                // Optional: flush or small delay
-                // rtt_target::rtt_flush!();
-                cortex_m::asm::delay(20_000);
-            }
-            cortex_m::asm::delay(5_000);
-        }
-
-        info!("Using display I2C address 0x{:02X}", address);
-
-        // Initialize the SSD1306 display
-        let interface = I2CDisplayInterface::new_custom_address(i2c, address);
-        let mut display = Ssd1306::new(interface, DisplaySize128x64, DisplayRotation::Rotate0)
-            .into_buffered_graphics_mode();
-        display.init().unwrap();
-        display.clear(BinaryColor::Off).unwrap();
-        display.flush().unwrap();
 
         // Optional supply pins for a touch module (or a GND next to the input).
         if let Some(num) = BUTTON_GND_GPIO {
@@ -271,12 +263,11 @@ impl Ui {
             BUTTON_VCC_GPIO
         );
 
-        let led_pin = gpio16.into_function::<hal::gpio::FunctionPio0>();
-        let mut led = Ws2812::new(pac_pio0, pac_resets, clocks, led_pin);
+        let mut led = Ws2812::new(pac_pio0, pac_resets, clocks, led_pin.into_function());
         led.write_color(0, 0, 0);
         //led.self_test();
 
-        info!("Display initialized");
+        info!("UI initialized (display={=bool})", display.is_some());
         Self {
             display,
             button,
@@ -316,48 +307,32 @@ impl Ui {
         self.led.write_color(24, 0, 0);
     }
 
+    /// Replace the display content with texts at the given positions.
+    /// Does nothing without a display.
+    fn draw(&mut self, texts: &[(&str, i32, i32)]) {
+        let Some(display) = self.display.as_mut() else {
+            return;
+        };
+        let style = MonoTextStyleBuilder::new()
+            .font(&FONT_6X10)
+            .text_color(BinaryColor::On)
+            .build();
+        // Drawing only changes the frame buffer; `flush` sends it.
+        let _ = display.clear(BinaryColor::Off);
+        for &(text, x, y) in texts {
+            let _ = Text::with_baseline(text, Point::new(x, y), style, Baseline::Top).draw(display);
+        }
+        if display.flush().is_err() {
+            warn!("Display flush failed");
+        }
+    }
+
     /// Show animated user-presence prompt.
     ///
     /// `frame` selects the animation step (caller increments over time).
     /// Draws a spinner and "Press button" text so the user knows the device
     /// is waiting for a touch.
     pub fn show_up_prompt(&mut self, frame: u8) {
-        let text_style = MonoTextStyleBuilder::new()
-            .font(&FONT_6X10)
-            .text_color(BinaryColor::On)
-            .build();
-
-        if self.display.clear(BinaryColor::Off).is_err() {
-            warn!("Display clear failed");
-            return;
-        }
-
-        // Title
-        if Text::with_baseline(
-            "rustyRPFkey Stick",
-            Point::new(10, 10),
-            text_style,
-            Baseline::Top,
-        )
-        .draw(&mut self.display)
-        .is_err()
-        {
-            return;
-        }
-
-        // "Press button" prompt
-        if Text::with_baseline(
-            "Press button",
-            Point::new(10, 25),
-            text_style,
-            Baseline::Top,
-        )
-        .draw(&mut self.display)
-        .is_err()
-        {
-            return;
-        }
-
         // Simple spinner animation
         let spinner = match frame % 8 {
             0 => "[*         ]",
@@ -369,110 +344,32 @@ impl Ui {
             6 => "[      *   ]",
             _ => "[       *  ]",
         };
-        if Text::with_baseline(spinner, Point::new(10, 45), text_style, Baseline::Top)
-            .draw(&mut self.display)
-            .is_err()
-        {
-            return;
-        }
-
-        if self.display.flush().is_err() {
-            warn!("Display flush failed");
-        }
+        self.draw(&[
+            ("rustyRPFkey Stick", 10, 10),
+            ("Press button", 10, 25),
+            (spinner, 10, 45),
+        ]);
     }
 
     /// Update display with status information
     pub fn show_status(&mut self, title: &str, status: &str, credential_count: Option<u8>) {
-        let text_style = MonoTextStyleBuilder::new()
-            .font(&FONT_6X10)
-            .text_color(BinaryColor::On)
-            .build();
-
-        // Use Result instead of unwrap to prevent panics
-        if self.display.clear(BinaryColor::Off).is_err() {
-            warn!("Display clear failed");
-            return;
-        }
-
-        // Title
-        if Text::with_baseline(title, Point::new(10, 10), text_style, Baseline::Top)
-            .draw(&mut self.display)
-            .is_err()
-        {
-            warn!("Display draw title failed");
-            return;
-        }
-
-        // Status
-        if Text::with_baseline(status, Point::new(10, 25), text_style, Baseline::Top)
-            .draw(&mut self.display)
-            .is_err()
-        {
-            warn!("Display draw status failed");
-            return;
-        }
-
-        // Credential count - log for debugging
-        if let Some(count) = credential_count {
-            debug!("UI: Displaying credential count: {}", count);
-        } else {
-            debug!("UI: Credential count is None");
-        }
-
-        // Credential count
-        let mut buf = heapless::String::<32>::new();
+        let mut count = heapless::String::<32>::new();
         use core::fmt::Write as FmtWrite;
-        if let Some(credential_count_value) = credential_count {
-            let _ =
-                FmtWrite::write_fmt(&mut buf, format_args!("Creds: {}", credential_count_value));
-        } else {
-            let _ = FmtWrite::write_fmt(&mut buf, format_args!("Creds: N/A"));
-        }
-        if Text::with_baseline(buf.as_str(), Point::new(10, 40), text_style, Baseline::Top)
-            .draw(&mut self.display)
-            .is_err()
-        {
-            warn!("Display draw count failed");
-            return;
-        }
-
-        if self.display.flush().is_err() {
-            warn!("Display flush failed");
-        }
+        let _ = match credential_count {
+            Some(n) => FmtWrite::write_fmt(&mut count, format_args!("Creds: {}", n)),
+            None => FmtWrite::write_str(&mut count, "Creds: N/A"),
+        };
+        self.draw(&[(title, 10, 10), (status, 10, 25), (count.as_str(), 10, 40)]);
     }
 
     pub fn show_wink(&mut self) {
-        let text_style = MonoTextStyleBuilder::new()
-            .font(&FONT_6X10)
-            .text_color(BinaryColor::On)
-            .build();
-
-        for frame in 0..2 {
-            self.display.clear(BinaryColor::Off).unwrap();
-            Text::with_baseline(
-                "rustyRPFkey Stick",
-                Point::new(10, 10),
-                text_style,
-                Baseline::Top,
-            )
-            .draw(&mut self.display)
-            .unwrap();
-
-            let icon = if frame == 0 { "o/" } else { "\\o" };
-            Text::with_baseline(icon, Point::new(58, 30), text_style, Baseline::Top)
-                .draw(&mut self.display)
-                .unwrap();
-
-            Text::with_baseline("WINK", Point::new(40, 45), text_style, Baseline::Top)
-                .draw(&mut self.display)
-                .unwrap();
-
-            self.display.flush().unwrap();
-            if frame == 0 {
-                self.led.write_color(0, 0, 32);
-            } else {
-                self.led.write_color(0, 0, 0);
-            }
+        for (icon, blue) in [("o/", 32), ("\\o", 0)] {
+            self.draw(&[
+                ("rustyRPFkey Stick", 10, 10),
+                (icon, 58, 30),
+                ("WINK", 40, 45),
+            ]);
+            self.led.write_color(0, 0, blue);
             delay(12_000_000);
         }
     }

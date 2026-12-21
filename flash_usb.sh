@@ -9,7 +9,7 @@
 # Put the board into BOOTSEL mode first: hold the BOOT (BOOTSEL) button
 # while plugging in USB (or while pressing RESET), then release it.
 #
-# Extra arguments go to cargo, and the BUTTON_* / USB_VID / USB_PID
+# Extra arguments go to cargo, and the OLED* / BUTTON_* / USB_VID / USB_PID
 # environment variables work as for cargo build (see README.md):
 #
 #   ./flash_usb.sh

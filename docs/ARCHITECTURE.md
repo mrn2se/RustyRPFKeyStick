@@ -120,7 +120,7 @@ graph TB
 | `multicore` | `src/multicore.rs` | Shared memory structures and FIFO message protocol |
 | `storage` | `src/storage.rs` | AES-256-GCM encrypted flash-backed credential store |
 | `rng` | `src/rng.rs` | TRNG health tests + ChaCha20 CSPRNG |
-| `ui` | `src/ui.rs` | SSD1306 OLED display, GPIO button, WS2812 LED |
+| `ui` | `src/ui.rs` | SSD1306 OLED display (optional), GPIO button, WS2812 LED |
 | `commissioning` | `src/commissioning.rs` | First-run device identity initialisation |
 | `cbor` | `src/cbor.rs` (lib) | Lightweight CBOR writer (no heap) |
 

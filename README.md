@@ -17,7 +17,7 @@ New here?  **[docs/QUICKSTART.md](./docs/QUICKSTART.md)** walks you from a
 bare board to logging in on a website, without the production security
 setup.  In short:
 
-1. RP2350 board + SSD1306 OLED on GPIO10–13 + a push button.
+1. RP2350 board + a push button, and optionally an SSD1306 OLED on GPIO10–13.
 2. `./setup_development.sh` (Rust target), install picotool.
 3. Hold BOOT while plugging in USB, then
    `BUTTON_GPIO=15 BUTTON_ACTIVE=low BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none ./flash_usb.sh`
@@ -56,10 +56,37 @@ Options can be combined, e.g. `BUTTON_GPIO=5 BUTTON_ACTIVE=low ./flash_usb.sh --
 | *(none)* | Standard build.  On first start it writes a random storage key permanently into the RP2350's OTP memory (rows 0x200–0x20F, and its complement in 0x220–0x22F); see [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md) for locking it.  Only this build is a candidate for a production image. |
 | `--features dev-mode` | Never touches OTP; storage is RAM-only, so credentials are lost at power-off. |
 | `--features automatic_user_approval` | Approves every request without a button press after 1 s.  For automated tests only. |
+| `OLED=none`, `OLED_*=…` | Build without display, or display wiring; see below. |
 | `BUTTON_*=…` | Button wiring, see below. |
 | `USB_VID=1209 USB_PID=0009` | USB vendor/product ID (hex, no `0x`); default pid.codes 1209:0009. |
 
-The firmware requires the SSD1306 display on GPIO10–13.
+### Display wiring
+
+The SSD1306 OLED (128×64, I²C) is optional.  If none answers at power-up, the
+firmware runs without it and the LED on GPIO16 shows the state: orange means
+"press the button".  The pins are configured at build time:
+
+| Variable        | Values               | Default   |
+|-----------------|----------------------|-----------|
+| `OLED`          | `ssd1306` / `none`   | `ssd1306` |
+| `OLED_SDA_GPIO` | 0–29, even           | `10`      |
+| `OLED_SCL_GPIO` | 0–29, odd            | `11`      |
+| `OLED_VCC_GPIO` | 0–29 / `none`        | `12`      |
+| `OLED_GND_GPIO` | 0–29 / `none`        | `13`      |
+
+`OLED=none` leaves the display pins alone, so the button can use them; the other
+`OLED_*` variables then have no effect.  SDA and SCL must belong to the same I²C
+bus: GPIO0/1, 4/5, 8/9, … are on I2C0 and 2/3, 6/7, 10/11, … on I2C1.
+`OLED_VCC_GPIO` and `OLED_GND_GPIO` power the display; set them to `none` if it is
+wired to 3V3 and GND.  Examples:
+
+```bash
+# No display
+OLED=none cargo build --release
+
+# Display on GPIO4 (SDA) and GPIO5 (SCL), powered from 3V3 and GND
+OLED_SDA_GPIO=4 OLED_SCL_GPIO=5 OLED_VCC_GPIO=none OLED_GND_GPIO=none cargo build --release
+```
 
 ### Button wiring
 
@@ -86,10 +113,10 @@ BUTTON_GPIO=5 BUTTON_ACTIVE=low BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo 
 BUTTON_GPIO=5 BUTTON_ACTIVE=high BUTTON_PULL=down BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
 ```
 
-The build fails if a pin is used twice or clashes with the display
-(GPIO10–13) or the LED (GPIO16).  The `button_active_low` feature still
-works and is the same as `BUTTON_ACTIVE=low`.  Cargo rebuilds when a
-`BUTTON_*` variable changes.
+The build fails if a pin is used twice, including the display pins and the
+LED (GPIO16).  The `button_active_low` feature still
+works and is the same as `BUTTON_ACTIVE=low`.  Cargo rebuilds when an
+`OLED*` or `BUTTON_*` variable changes.
 
 ## 🧪 Testing
 

@@ -16,7 +16,7 @@
 # the project out; a board with secure boot (docs/SECURE_BOOT.md) only runs
 # firmware signed with scripts/seal_firmware.sh.
 #
-# Extra arguments go to cargo, and the BUTTON_* / USB_VID / USB_PID
+# Extra arguments go to cargo, and the OLED* / BUTTON_* / USB_VID / USB_PID
 # environment variables work as for cargo build (see README.md):
 #
 #   ./build_uf2.sh

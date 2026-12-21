@@ -4,13 +4,12 @@
 //! Copyright (c) 2021 rp-rs organization
 //! Copyright (c) 2025 Raspberry Pi Ltd.
 //!
-//! Build script: linker memory map, AAGUID, USB IDs and button wiring.
+//! Build script: linker memory map, AAGUID, USB IDs, display and button wiring.
 
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
-
 
 fn main() {
     // Put the linker script somewhere the linker can find it
@@ -59,19 +58,19 @@ fn main() {
     println!("cargo:rerun-if-env-changed=USB_PID");
 
     // ---------------------------------------------------------------------------
-    // User-presence button wiring: configurable via environment variables.
-    // See `button_config` for the variables and their defaults.
+    // Display and user-presence button wiring: configurable via environment
+    // variables.  See `wiring_config` for the variables and their defaults.
     // ---------------------------------------------------------------------------
-    let button = match button_config() {
+    let wiring = match wiring_config() {
         Ok(cfg) => cfg,
         Err(msg) => {
-            eprintln!("error: invalid button configuration: {msg}");
+            eprintln!("error: invalid wiring configuration: {msg}");
             std::process::exit(1);
         }
     };
-    let mut f = File::create(out.join("button_config.rs")).unwrap();
-    f.write_all(button.as_bytes()).unwrap();
-    for var in BUTTON_ENV_VARS {
+    let mut f = File::create(out.join("wiring_config.rs")).unwrap();
+    f.write_all(wiring.as_bytes()).unwrap();
+    for var in WIRING_ENV_VARS {
         println!("cargo:rerun-if-env-changed={var}");
     }
 
@@ -89,8 +88,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 }
 
-/// Environment variables that configure the user-presence button.
-const BUTTON_ENV_VARS: [&str; 5] = [
+/// Environment variables that configure the display and the button.
+/// (Not `DISPLAY_*`: `DISPLAY` belongs to X11.)
+const WIRING_ENV_VARS: [&str; 10] = [
+    "OLED",
+    "OLED_SDA_GPIO",
+    "OLED_SCL_GPIO",
+    "OLED_VCC_GPIO",
+    "OLED_GND_GPIO",
     "BUTTON_GPIO",
     "BUTTON_ACTIVE",
     "BUTTON_PULL",
@@ -98,32 +103,32 @@ const BUTTON_ENV_VARS: [&str; 5] = [
     "BUTTON_VCC_GPIO",
 ];
 
-/// GPIOs the firmware already uses (display I2C + its supply, WS2812 LED).
-const RESERVED_GPIOS: [(u8, &str); 5] = [
-    (10, "display SDA"),
-    (11, "display SCL"),
-    (12, "display VCC"),
-    (13, "display GND"),
-    (16, "WS2812 LED"),
-];
+/// The firmware always uses this GPIO.
+const LED_GPIO: u8 = 16;
 
 /// Highest GPIO number on the RP2350A (QFN-60).
 const MAX_GPIO: u8 = 29;
 
-/// Read the button configuration from the environment, validate it and
-/// return the Rust source for `button_config.rs`.
+/// Read the wiring from the environment, validate it and return the Rust
+/// source for `wiring_config.rs`.
 ///
 /// | Variable          | Values             | Default                    |
 /// |-------------------|--------------------|----------------------------|
+/// | `OLED`            | `ssd1306` / `none` | `ssd1306`                  |
+/// | `OLED_SDA_GPIO`   | 0–29, even         | 10                         |
+/// | `OLED_SCL_GPIO`   | 0–29, odd          | 11                         |
+/// | `OLED_VCC_GPIO`   | 0–29 / `none`      | 12                         |
+/// | `OLED_GND_GPIO`   | 0–29 / `none`      | 13                         |
 /// | `BUTTON_GPIO`     | 0–29               | 29                         |
 /// | `BUTTON_ACTIVE`   | `high` / `low`     | `high` (`low` with feature `button_active_low`) |
 /// | `BUTTON_PULL`     | `up`/`down`/`none` | `up`                       |
 /// | `BUTTON_GND_GPIO` | 0–29 / `none`      | 27                         |
 /// | `BUTTON_VCC_GPIO` | 0–29 / `none`      | 28                         |
 ///
-/// `BUTTON_GND_GPIO` / `BUTTON_VCC_GPIO` are driven low / high to power a
-/// touch module (or to give a push button a GND next to its input pin).
-fn button_config() -> Result<String, String> {
+/// The `*_GND_GPIO` / `*_VCC_GPIO` pins are driven low / high to power the
+/// display or a touch module (or to give a push button a GND next to its
+/// input pin).  With `OLED=none` the other `OLED_*` variables are ignored.
+fn wiring_config() -> Result<String, String> {
     fn var(name: &str) -> Option<String> {
         std::env::var(name)
             .ok()
@@ -150,6 +155,46 @@ fn button_config() -> Result<String, String> {
             Some("none") => Ok(None),
             Some(v) => gpio(name, v).map(Some),
         }
+    }
+
+    let oled = match var("OLED").as_deref() {
+        None | Some("ssd1306") => true,
+        Some("none") => false,
+        Some(v) => return Err(format!("OLED={v}: expected `ssd1306` or `none`")),
+    };
+    let (mut sda_gpio, mut scl_gpio) = (10, 11);
+    let (mut oled_vcc_gpio, mut oled_gnd_gpio) = (None, None);
+    if oled {
+        if let Some(v) = var("OLED_SDA_GPIO") {
+            sda_gpio = gpio("OLED_SDA_GPIO", &v)?;
+        }
+        if let Some(v) = var("OLED_SCL_GPIO") {
+            scl_gpio = gpio("OLED_SCL_GPIO", &v)?;
+        }
+        oled_vcc_gpio = optional_gpio("OLED_VCC_GPIO", Some(12))?;
+        oled_gnd_gpio = optional_gpio("OLED_GND_GPIO", Some(13))?;
+    }
+    // GPIO 0/1, 4/5, 8/9, ... belong to I2C0 and 2/3, 6/7, 10/11, ... to I2C1;
+    // SDA is the even pin of a pair and SCL the odd one.
+    let i2c_bus = |pin: u8| pin / 2 % 2;
+    if sda_gpio % 2 != 0 {
+        return Err(format!(
+            "OLED_SDA_GPIO={sda_gpio}: I2C data needs an even GPIO"
+        ));
+    }
+    if scl_gpio % 2 != 1 {
+        return Err(format!(
+            "OLED_SCL_GPIO={scl_gpio}: I2C clock needs an odd GPIO"
+        ));
+    }
+    if i2c_bus(sda_gpio) != i2c_bus(scl_gpio) {
+        return Err(format!(
+            "OLED_SDA_GPIO={sda_gpio} is on I2C{} but OLED_SCL_GPIO={scl_gpio} on I2C{}; \
+             use e.g. GPIO{sda_gpio} and GPIO{}",
+            i2c_bus(sda_gpio),
+            i2c_bus(scl_gpio),
+            sda_gpio + 1,
+        ));
     }
 
     let feature_active_low = std::env::var_os("CARGO_FEATURE_BUTTON_ACTIVE_LOW").is_some();
@@ -180,8 +225,12 @@ fn button_config() -> Result<String, String> {
 
     // Every pin may be used only once: the firmware hands these out as
     // dynamic pins, so a clash would silently reconfigure another function.
-    let mut used: Vec<(u8, &str)> = RESERVED_GPIOS.to_vec();
+    let mut used: Vec<(u8, &str)> = vec![(LED_GPIO, "WS2812 LED")];
     for (pin, role) in [
+        (oled.then_some(sda_gpio), "OLED_SDA_GPIO"),
+        (oled.then_some(scl_gpio), "OLED_SCL_GPIO"),
+        (oled_vcc_gpio, "OLED_VCC_GPIO"),
+        (oled_gnd_gpio, "OLED_GND_GPIO"),
         (Some(button_gpio), "BUTTON_GPIO"),
         (gnd_gpio, "BUTTON_GND_GPIO"),
         (vcc_gpio, "BUTTON_VCC_GPIO"),
@@ -197,15 +246,33 @@ fn button_config() -> Result<String, String> {
         Some(n) => format!("Some({n})"),
         None => "None".to_string(),
     };
+    let bus = i2c_bus(sda_gpio);
+    let (oled_vcc, oled_gnd) = (opt(oled_vcc_gpio), opt(oled_gnd_gpio));
+    let (button_vcc, button_gnd) = (opt(vcc_gpio), opt(gnd_gpio));
     Ok(format!(
-        "// Generated by build.rs from the BUTTON_* environment variables.\n\
-         pub const BUTTON_GPIO: u8 = {button_gpio};\n\
-         pub const BUTTON_ACTIVE_LOW: bool = {active_low};\n\
-         pub const BUTTON_PULL: hal::gpio::DynPullType = hal::gpio::DynPullType::{pull};\n\
-         pub const BUTTON_GND_GPIO: Option<u8> = {};\n\
-         pub const BUTTON_VCC_GPIO: Option<u8> = {};\n",
-        opt(gnd_gpio),
-        opt(vcc_gpio),
+        "// Generated by build.rs from the OLED* and BUTTON_* environment variables.
+pub const OLED_ENABLED: bool = {oled};
+pub type OledI2c = hal::pac::I2C{bus};
+pub type OledSda = hal::gpio::bank0::Gpio{sda_gpio};
+pub type OledScl = hal::gpio::bank0::Gpio{scl_gpio};
+pub const OLED_VCC_GPIO: Option<u8> = {oled_vcc};
+pub const OLED_GND_GPIO: Option<u8> = {oled_gnd};
+
+pub const BUTTON_GPIO: u8 = {button_gpio};
+pub const BUTTON_ACTIVE_LOW: bool = {active_low};
+pub const BUTTON_PULL: hal::gpio::DynPullType = hal::gpio::DynPullType::{pull};
+pub const BUTTON_GND_GPIO: Option<u8> = {button_gnd};
+pub const BUTTON_VCC_GPIO: Option<u8> = {button_vcc};
+
+/// SDA, SCL and LED pin; the handles of all other pins are dropped.
+pub fn split_pins(pins: hal::gpio::Pins) -> (DefaultPin<OledSda>, DefaultPin<OledScl>, DefaultPin<Led>) {{
+    (pins.gpio{sda_gpio}, pins.gpio{scl_gpio}, pins.gpio{LED_GPIO})
+}}
+
+pub fn select_i2c(_i2c0: hal::pac::I2C0, _i2c1: hal::pac::I2C1) -> OledI2c {{
+    _i2c{bus}
+}}
+"
     ))
 }
 
