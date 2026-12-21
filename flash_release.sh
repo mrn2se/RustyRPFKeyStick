@@ -4,7 +4,7 @@
 # =============================================================================
 #
 # 1. Builds the release firmware (cargo build --release, logging off).
-# 2. If keys/signing-key.pem and picotool exist, seals (hashes + signs) it
+# 2. If keys/signing-key.pem exists, seals (hashes + signs) it
 #    with scripts/seal_firmware.sh and flashes the signed ELF with
 #    scripts/flash_signed.sh.  Otherwise flashes the unsigned ELF.
 # 3. Flashes via SWD with probe-rs.
@@ -26,21 +26,24 @@ if ! command -v probe-rs &>/dev/null; then
     exit 1
 fi
 
-have_picotool() {
-    command -v picotool &>/dev/null || [[ -n "$(find "$HOME/.pico-sdk/picotool" \
-        -name picotool -type f 2>/dev/null | head -1)" ]]
-}
+if [[ -f "$PRIVATE_KEY" ]]; then
+    # Signing needs picotool.  Stop here if it is missing: a board with secure
+    # boot does not start unsigned firmware.
+    # shellcheck source=scripts/picotool_common.sh
+    source "$REPO_ROOT/scripts/picotool_common.sh"
+    export PICOTOOL
+fi
 
 echo "Step 1/2: Building firmware (release)…"
 DEFMT_LOG=off cargo build --release "$@"
 
 echo ""
-if [[ -f "$PRIVATE_KEY" ]] && have_picotool; then
+if [[ -f "$PRIVATE_KEY" ]]; then
     echo "Step 2/2: Sealing and flashing signed firmware…"
     bash "$REPO_ROOT/scripts/seal_firmware.sh" release
     bash "$REPO_ROOT/scripts/flash_signed.sh"
 else
     echo "Step 2/2: Flashing UNSIGNED firmware"
-    echo "  (no keys/signing-key.pem or no picotool; fine unless secure boot is on)"
+    echo "  (no keys/signing-key.pem; fine unless secure boot is on)"
     probe-rs run --chip RP235x --protocol swd --speed 4000 "$UNSIGNED_ELF"
 fi

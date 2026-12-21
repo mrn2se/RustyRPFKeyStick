@@ -29,11 +29,10 @@ else
     fi
 fi
 
-if command -v picotool &>/dev/null \
-    || [[ -n "$(find "$HOME/.pico-sdk/picotool" -name picotool -type f 2>/dev/null | head -1)" ]]; then
-    echo "✓ picotool found"
+if picotool=$(source "$(dirname "$0")/scripts/picotool_common.sh" >/dev/null; echo "$PICOTOOL"); then
+    echo "✓ picotool found: $picotool"
 else
-    echo "⚠ picotool not found — needed for ./flash_usb.sh."
+    echo "⚠ picotool 2.x not found — needed for ./flash_usb.sh."
     echo "  Install it from https://github.com/raspberrypi/picotool, your"
     echo "  distribution's package, or the Raspberry Pi Pico VS Code extension."
 fi

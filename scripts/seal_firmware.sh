@@ -25,39 +25,8 @@ KEYS_DIR="$REPO_ROOT/keys"
 DIST_DIR="$REPO_ROOT/dist"
 
 # ── locate picotool ──────────────────────────────────────────────────────────
-find_picotool() {
-    # 1. PATH
-    if command -v picotool &>/dev/null; then
-        command -v picotool
-        return
-    fi
-    # 2. VS Code Raspberry Pi Pico extension install location
-    local PICO_SDK_PICOTOOL="$HOME/.pico-sdk/picotool"
-    if [[ -d "$PICO_SDK_PICOTOOL" ]]; then
-        # newest version first
-        local PT
-        PT=$(find "$PICO_SDK_PICOTOOL" -name "picotool" -type f | sort -rV | head -1)
-        if [[ -n "$PT" ]]; then
-            echo "$PT"
-            return
-        fi
-    fi
-    # 3. Pico SDK cmake build
-    local PICO_SDK_CMAKE="$HOME/pico/picotool/build/picotool"
-    if [[ -x "$PICO_SDK_CMAKE" ]]; then
-        echo "$PICO_SDK_CMAKE"
-        return
-    fi
-    echo ""
-}
-
-PICOTOOL=$(find_picotool)
-if [[ -z "$PICOTOOL" ]]; then
-    echo "ERROR: picotool not found."
-    echo "       Install with the Raspberry Pi Pico VS Code extension, or build from source:"
-    echo "       https://github.com/raspberrypi/picotool"
-    exit 1
-fi
+# shellcheck source=scripts/picotool_common.sh
+source "$REPO_ROOT/scripts/picotool_common.sh"
 echo "Using picotool: $PICOTOOL"
 "$PICOTOOL" version 2>&1 | head -1
 

@@ -3,8 +3,8 @@
 # picotool_common.sh — shared picotool helpers for the provisioning scripts
 # =============================================================================
 #
-# Sourced by flash_usb.sh, provision_otp.sh, lock_key_page.sh and
-# flash_signed.sh.
+# Sourced by every script that uses picotool.  Sets PICOTOOL, or exits if there
+# is no picotool 2.x.
 #
 # OTP writes are irreversible, so every picotool call that talks to a device
 # targets exactly one RP2350 in BOOTSEL mode (USB 2e8a:000f) by bus and
@@ -19,21 +19,39 @@
 RP2350_BOOTSEL_VID=2e8a
 RP2350_BOOTSEL_PID=000f
 
-# Print the path of picotool (PATH first, then the Pico VS Code extension).
-find_picotool() {
-    if command -v picotool &>/dev/null; then
-        command -v picotool
-        return
-    fi
-    local dir="$HOME/.pico-sdk/picotool"
-    if [[ -d "$dir" ]]; then
-        find "$dir" -name picotool -type f 2>/dev/null | sort -rV | head -1
-    fi
+# Succeed if $1 is a picotool that knows the RP2350 (version 2 or later).
+picotool_is_v2() {
+    local major
+    major=$("$1" version 2>/dev/null | sed -n 's/^picotool v\([0-9]*\)\..*/\1/p' | head -1) || true
+    [[ -n "$major" ]] && (( major >= 2 ))
 }
 
-PICOTOOL=${PICOTOOL:-$(find_picotool)}
+# Print the path of the first usable picotool: PATH, then the Pico VS Code
+# extension (newest first), then a build in ~/pico/picotool.
+find_picotool() {
+    local candidate
+    while IFS= read -r candidate; do
+        if [[ -n "$candidate" ]] && picotool_is_v2 "$candidate"; then
+            echo "$candidate"
+            return
+        fi
+    done < <(
+        command -v picotool || true
+        find "$HOME/.pico-sdk/picotool" -name picotool -type f 2>/dev/null | sort -rV
+        echo "$HOME/pico/picotool/build/picotool"
+    )
+}
+
+if [[ -n "${PICOTOOL:-}" ]]; then
+    if ! picotool_is_v2 "$PICOTOOL"; then
+        echo "ERROR: PICOTOOL=$PICOTOOL is not a working picotool 2.x."
+        exit 1
+    fi
+else
+    PICOTOOL=$(find_picotool)
+fi
 if [[ -z "$PICOTOOL" ]]; then
-    echo "ERROR: picotool not found."
+    echo "ERROR: picotool 2.x not found (older versions do not support the RP2350)."
     echo "       Install it from https://github.com/raspberrypi/picotool (or your"
     echo "       distribution's package), or with the Raspberry Pi Pico VS Code"
     echo "       extension, or set PICOTOOL to its path."
@@ -88,23 +106,31 @@ select_rp2350() {
 # Run picotool against the selected device:  pt <command…> [args…]
 # `otp get` takes selectors after the device selection; every other command
 # takes the device selection last.
+# The ${PT_DEV[@]+…} form is for bash before 4.4 (macOS), where expanding an
+# empty array is an error under `set -u`.
 pt() {
     if [[ "${1:-}" == "otp" && "${2:-}" == "get" ]]; then
-        "$PICOTOOL" otp get "${PT_DEV[@]}" "${@:3}"
+        "$PICOTOOL" otp get ${PT_DEV[@]+"${PT_DEV[@]}"} "${@:3}"
     else
-        "$PICOTOOL" "$@" "${PT_DEV[@]}"
+        "$PICOTOOL" "$@" ${PT_DEV[@]+"${PT_DEV[@]}"}
     fi
 }
 
 # Exit unless exactly one RP2350 in BOOTSEL mode is reachable.
 require_bootsel() {
-    local rc=0
+    local rc=0 out
     select_rp2350 || rc=$?
     if (( rc == 2 )); then
         exit 1
     fi
-    if (( rc != 0 )) || ! pt info >/dev/null 2>&1; then
+    if (( rc != 0 )); then
         echo "ERROR: No RP2350 in BOOTSEL mode found."
+        echo "       Hold BOOTSEL, plug in USB, release BOOTSEL, then retry."
+        exit 1
+    fi
+    if ! out=$(pt info 2>&1); then
+        echo "ERROR: picotool cannot access an RP2350 in BOOTSEL mode:"
+        printf '%s\n' "$out" | sed 's/^/         /'
         echo "       Hold BOOTSEL, plug in USB, release BOOTSEL, then retry."
         echo "       On Linux, picotool may also need a udev rule for 2e8a:000f"
         echo "       (see docs/QUICKSTART.md, Troubleshooting)."
