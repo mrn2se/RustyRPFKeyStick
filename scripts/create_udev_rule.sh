@@ -56,8 +56,9 @@ if [ -n "$USB_VID" ] && [ -n "$USB_PID" ]; then
     vid=$(normalize_hex "$USB_VID")
     pid=$(normalize_hex "$USB_PID")
 else
-    # 2) Build output from build.rs (if build has run)
-    out_usb=$(find target -path "target/*/build/*/out/usb_ids.rs" -type f -print -quit 2>/dev/null || true)
+    # 2) Newest build output from build.rs (if build has run)
+    out_usb=$(find target -path "target/*/build/*/out/usb_ids.rs" -type f -printf '%T@ %p\n' 2>/dev/null \
+        | sort -rn | head -n1 | cut -d' ' -f2-)
     if [ -n "$out_usb" ]; then
         vid_raw=$(grep -E '^const USB_VID' "$out_usb" | head -n1 | sed -nE 's/^.*= 0x([0-9A-Fa-f]+);.*$/\1/p')
         pid_raw=$(grep -E '^const USB_PID' "$out_usb" | head -n1 | sed -nE 's/^.*= 0x([0-9A-Fa-f]+);.*$/\1/p')
