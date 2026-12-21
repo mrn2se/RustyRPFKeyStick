@@ -185,6 +185,10 @@ impl Storage {
         self.credential_count
     }
 
+    pub fn sign_count(&self) -> u32 {
+        self.sign_count
+    }
+
     pub fn next_sign_count(&mut self) -> u32 {
         self.sign_count = self.sign_count.wrapping_add(1);
         self.dirty = true;

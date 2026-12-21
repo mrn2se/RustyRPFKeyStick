@@ -444,7 +444,13 @@ impl Ctap {
         let private_key = record.private_key;
 
         let mut auth_data = Vec::<u8, 256>::new();
-        let sign_count = storage.next_sign_count();
+        // A silent check must not change anything: every change is written to
+        // flash, and software could wear it out without a button press.
+        let sign_count = if up {
+            storage.next_sign_count()
+        } else {
+            storage.sign_count()
+        };
         let _ = self.build_authenticator_data(
             &mut auth_data,
             false,
@@ -2040,9 +2046,13 @@ mod tests {
         let mut dev = Device::new();
         let id = register(&mut dev, "example.com");
 
+        dev.storage.mark_persisted();
         let silent = get_assertion_body("example.com", &[&id], 1, &option(0x05, "up", false));
         let (status, r) = dev.send(0x02, &silent, false);
         assert_eq!(status, CTAP2_OK);
+        assert!(!dev.storage.is_dirty());
+        let counter = |r: &[u8]| u32::from_be_bytes(auth_data(r)[33..37].try_into().unwrap());
+        let silent_count = counter(&r);
         assert_eq!(auth_data(&r)[32] & AUTH_DATA_FLAG_UP, 0);
 
         let normal = get_assertion_body("example.com", &[&id], 0, &[]);
@@ -2050,6 +2060,8 @@ mod tests {
         let (status, r) = dev.send(0x02, &normal, true);
         assert_eq!(status, CTAP2_OK);
         assert_eq!(auth_data(&r)[32] & AUTH_DATA_FLAG_UP, AUTH_DATA_FLAG_UP);
+        assert_eq!(counter(&r), silent_count + 1);
+        assert!(dev.storage.is_dirty());
     }
 
     #[test]
