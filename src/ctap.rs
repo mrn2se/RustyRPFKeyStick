@@ -68,6 +68,7 @@ pub const CTAP2_ERR_INVALID_LENGTH: u8 = 0x03;
 pub const CTAP2_ERR_CBOR_UNEXPECTED_TYPE: u8 = 0x11;
 #[allow(dead_code)]
 pub const CTAP2_ERR_MISSING_PARAMETER: u8 = 0x14;
+pub const CTAP2_ERR_UNSUPPORTED_ALGORITHM: u8 = 0x26;
 pub const CTAP2_ERR_KEY_STORE_FULL: u8 = 0x28;
 pub const CTAP2_ERR_CREDENTIAL_EXCLUDED: u8 = 0x19;
 #[allow(dead_code)]
@@ -313,6 +314,7 @@ impl Ctap {
             "CTAP: makeCredential options rk={=?} up={=?} uv={=?}",
             request.options.rk, request.options.up, request.options.uv
         );
+        let algorithm = request.algorithm.ok_or(CTAP2_ERR_UNSUPPORTED_ALGORITHM)?;
         // UV was requested but no PIN is set, so it cannot be satisfied (§6.1).
         if request.options.uv == Some(true) && !storage.pin_set() {
             warn!("CTAP: uv=true requested but no PIN set — INVALID_OPTION");
@@ -346,10 +348,10 @@ impl Ctap {
             &request.client_data_hash,
             &rp_id_hash,
             request.user_id.as_slice(),
-            request.algorithm,
+            algorithm,
         );
-        let private_key = generate_private_key(request.algorithm, rng)?;
-        let key_material = match request.algorithm {
+        let private_key = generate_private_key(algorithm, rng)?;
+        let key_material = match algorithm {
             SupportedAlg::Es256 => {
                 let signing_key = SigningKey::from_bytes(&private_key.into())
                     .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
@@ -366,7 +368,7 @@ impl Ctap {
         let record = CredentialRecord {
             cred_hash,
             rp_id_hash,
-            algorithm: request.algorithm.cose_alg_id(),
+            algorithm: algorithm.cose_alg_id(),
             private_key,
             reserved: [0u8; 4],
         };
@@ -384,7 +386,7 @@ impl Ctap {
             &cred_id,
             &rp_id_hash,
             &key_material,
-            request.algorithm,
+            algorithm,
             sign_count,
             uv_verified,
         );
@@ -1051,7 +1053,8 @@ struct MakeCredentialRequest {
     client_data_hash: [u8; 32],
     rp_id: RpId,
     user_id: Vec<u8, 64>,
-    algorithm: SupportedAlg,
+    /// `None` if the authenticator supports none of the requested ones.
+    algorithm: Option<SupportedAlg>,
     exclude_list: Vec<Vec<u8, 64>, 8>,
     options: RequestOptions,
     pin_auth: Option<Vec<u8, 16>>,
@@ -1156,7 +1159,7 @@ fn parse_make_credential(decoder: &mut Decoder<'_>) -> Option<MakeCredentialRequ
         client_data_hash: client_data_hash?,
         rp_id: rp_id?,
         user_id: user_id?,
-        algorithm: select_algorithm(&pub_key_params)?,
+        algorithm: select_algorithm(&pub_key_params),
         exclude_list,
         options,
         pin_auth,
@@ -2206,6 +2209,16 @@ mod tests {
 
         let body = get_assertion_body("example.com", &[&id], 1, &option(0x05, "uv", true));
         assert_eq!(dev.send(0x02, &body, true).0, CTAP2_ERR_PIN_REQUIRED);
+    }
+
+    #[test]
+    fn unsupported_algorithm_has_its_own_error() {
+        let mut dev = Device::new();
+        let rs256 = make_credential_body("example.com", -257, 0, &[]);
+        assert_eq!(
+            dev.send(0x01, &rs256, false).0,
+            CTAP2_ERR_UNSUPPORTED_ALGORITHM
+        );
     }
 
     #[test]
