@@ -1,5 +1,11 @@
 # RP2350 Secure Boot and OTP Lockdown — Implementation Guide
 
+> **Just trying the project out?** You do not need anything on this page:
+> follow [QUICKSTART.md](./QUICKSTART.md).  The steps below are for
+> hardening a device and most of them are **irreversible**.  After secure
+> boot is enabled, the board runs only signed firmware: `flash_usb.sh`,
+> `build_uf2.sh` and unsigned builds no longer start on it.
+
 ## Overview
 
 Two independent secrets protect a production key:

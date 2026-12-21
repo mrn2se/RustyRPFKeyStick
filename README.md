@@ -11,26 +11,48 @@
 
 A FIDO2/CTAP2 authenticator implementation in Rust for the Raspberry Pi RP2350 microcontroller.
 
+## 🏁 Quick start
+
+New here?  **[docs/QUICKSTART.md](./docs/QUICKSTART.md)** walks you from a
+bare board to logging in on a website, without the production security
+setup.  In short:
+
+1. RP2350 board + SSD1306 OLED on GPIO10–13 + a push button.
+2. `./setup_development.sh` (Rust target), install picotool.
+3. Hold BOOT while plugging in USB, then
+   `BUTTON_GPIO=15 BUTTON_ACTIVE=low BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none ./flash_usb.sh`
+   (or `./build_uf2.sh` and copy the `.uf2` file onto the `RP2350` drive).
+4. Register at <https://webauthn.io> and press the button when asked.
+
+## 🧰 Scripts
+
+| Script | What it does | Needs |
+|--------|--------------|-------|
+| `setup_development.sh` | Adds the Rust target, offers to install probe-rs, checks for picotool | rustup |
+| `flash_usb.sh` | Builds the release firmware and flashes it over USB (BOOTSEL) | picotool |
+| `build_uf2.sh` | Builds `dist/rusty_rpf_key_stick.uf2` for drag-and-drop flashing (unsigned) | picotool |
+| `flash_debug.sh` | Builds a debug firmware, flashes it and shows the defmt log | SWD debug probe, probe-rs |
+| `flash_release.sh` | Builds the release firmware, signs it if `keys/` is set up, flashes via SWD | SWD debug probe, probe-rs |
+| `start_server.sh` | Serves the local WebAuthn demo page on <http://localhost:8000/fido2_demo.html> | python3 |
+| `scripts/create_udev_rule.sh` | Linux: lets normal users access the key (hidraw) and the board in BOOTSEL mode | sudo |
+| `scripts/gen_signing_keys.sh`, `seal_firmware.sh`, `flash_signed.sh`, `provision_otp.sh`, `lock_key_page.sh` | Secure boot and OTP lockdown — **irreversible steps**, read [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md) first | picotool |
+
+All flash and build scripts pass extra arguments to cargo, e.g.
+`./flash_usb.sh --features dev-mode`.
+
 ## 📚 Documentation
 
-### Architecture & Design (with Mermaid Diagrams)
-
+- **[docs/QUICKSTART.md](./docs/QUICKSTART.md)** - Hardware, wiring, first flash and first login
 - **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** - System architecture, module overview, and inter-core communication
 - **[docs/PROCESS_FLOWS.md](./docs/PROCESS_FLOWS.md)** - End-to-end process flow diagrams for all CTAP2 operations
 - **[docs/DUAL_CORE_SEQUENCE.md](./docs/DUAL_CORE_SEQUENCE.md)** - Sequence diagrams for Core 0 ↔ Core 1 communication
 - **[docs/STORAGE_DESIGN.md](./docs/STORAGE_DESIGN.md)** - Flash storage design, dual-slot layout, and key derivation
-
-### Compliance & Analysis
-
+- **[docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md)** - Production lockdown: signed firmware, secure boot, OTP page lock
+- **[docs/IMPLEMENTATION_SUMMARY.md](./docs/IMPLEMENTATION_SUMMARY.md)** - Overview of implemented features
 - **[docs/COMPLIANCE_SUMMARY.md](./docs/COMPLIANCE_SUMMARY.md)** - Quick compliance overview and critical issues
 - **[docs/WEBAUTHN_COMPLIANCE.md](./docs/WEBAUTHN_COMPLIANCE.md)** - WebAuthn Level 3 specification compliance analysis
 - **[docs/FIDO2_COMPLIANCE_ANALYSIS.md](./docs/FIDO2_COMPLIANCE_ANALYSIS.md)** - CTAP2 v2.2 protocol compliance analysis
-- **[FIDO2_TODO.md](./FIDO2_TODO.md)** - Prioritized TODO list with WebAuthn tasks
-
-### Implementation & Testing
-
-- **[docs/IMPLEMENTATION_SUMMARY.md](./docs/IMPLEMENTATION_SUMMARY.md)** - Overview of implemented features
-- **[docs/DEMO_GUIDE.md](./docs/DEMO_GUIDE.md)** - Testing and demonstration guide
+- **[FIDO2_TODO.md](./FIDO2_TODO.md)** - Prioritized TODO list
 
 ## 🚀 Features
 
@@ -61,25 +83,20 @@ A FIDO2/CTAP2 authenticator implementation in Rust for the Raspberry Pi RP2350 m
 ## 🏗️ Building
 
 ```bash
-# Check code
-cargo check
-
-# Build release firmware
-cargo build --release
-
-# Flash to device (requires probe-rs or picotool)
-./flash_release.sh
+cargo build --release          # firmware: target/thumbv8m.main-none-eabihf/release/rusty_rpf_key_stick
+cargo run --release            # build + flash via SWD debug probe (probe-rs) + show log
 ```
 
 ## 🧪 Testing
 
 ```bash
-# Run firmware tests
-./test_firmware.sh
-
-# Debug WebAuthn operations
-python webauthn_debug.py
+# Host unit tests (storage, CBOR)
+cargo test --lib --target x86_64-unknown-linux-gnu
 ```
+
+On the device: register and log in with a browser
+(see [docs/QUICKSTART.md](./docs/QUICKSTART.md#6-try-it)) or with any CTAP2
+client such as [python-fido2](https://github.com/Yubico/python-fido2).
 
 ## ⚙️ Build Modes
 
@@ -87,7 +104,8 @@ python webauthn_debug.py
 # Standard firmware build
 cargo build --release
 
-# Development-only RAM-backed build (no OTP-backed persistence)
+# Development-only RAM-backed build: never touches OTP, credentials are
+# lost at power-off
 cargo build --release --features dev-mode
 
 # Automated-testing build that bypasses physical approval
@@ -100,7 +118,10 @@ BUTTON_ACTIVE=low cargo build --release
 USB_VID=1209 USB_PID=0009 cargo build --release
 ```
 
-Only the standard build is a candidate for a production image.
+Only the standard build is a candidate for a production image.  On its first
+start it generates a random storage key and writes it permanently into the
+RP2350's OTP memory (rows 0x200–0x20F); see [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md)
+for locking it.  The firmware requires the SSD1306 display on GPIO10–13.
 
 ### Button wiring
 
@@ -183,7 +204,7 @@ Licensed under either of
 
 at your option.
 
-The `references/` directory contains third-party material used during
+The git-ignored `references/` directory contains third-party material used during
 development only and is **not** part of the distributable project:
 
 | Folder | Source | License |
@@ -204,6 +225,6 @@ Built with:
 
 ---
 
-**Last Updated:** 2026-03-31  
+**Last Updated:** 2026-12-21  
 **Target:** RP2350 (ARM Cortex-M33)  
 **FIDO Specification:** CTAP2 v2.2 (PS 20250714)

@@ -28,7 +28,7 @@ This document analyzes the rustyRPFKey implementation against the FIDO Alliance 
 | **authenticatorGetInfo** (0x04) | ✅ Implemented | Returns device capabilities (versions, aaguid, options) |
 | **authenticatorClientPIN** (0x06) | ✅ Partially | Supports getRetries, getKeyAgreement, setPIN, changePIN, getPinToken, getPinUvAuthTokenUsingPinWithPermissions |
 
-**Implementation Location:** `src/ctap.rs` lines 118-160
+**Implementation Location:** `src/ctap.rs`
 
 **Quality Notes:**
 - All implemented commands follow the basic CTAP2 message structure
@@ -71,7 +71,7 @@ This document analyzes the rustyRPFKey implementation against the FIDO Alliance 
 | CTAP2_ERR_PIN_NOT_SET | 0x35 | ✅ Implemented |
 | CTAP2_ERR_PIN_POLICY_VIOLATION | 0x37 | ✅ Implemented |
 
-**Implementation Location:** `src/ctap.rs` lines 21-31
+**Implementation Location:** `src/ctap.rs`
 
 ### 1.4 Authenticator Data Structure
 
@@ -86,7 +86,7 @@ This document analyzes the rustyRPFKey implementation against the FIDO Alliance 
 | - credentialId | ✅ Implemented | Variable length |
 | - credentialPublicKey | ✅ Implemented | COSE-encoded key (ES256 or Ed25519 depending on negotiated algorithm) |
 
-**Implementation Location:** `src/ctap.rs` lines 402-473
+**Implementation Location:** `src/ctap.rs`
 
 ### 1.5 Cryptographic Features
 
@@ -111,7 +111,7 @@ This document analyzes the rustyRPFKey implementation against the FIDO Alliance 
 | **UP Check on MakeCredential** | ✅ Implemented | Returns OPERATION_DENIED if not present |
 | **UP Check on GetAssertion** | ✅ Implemented | Returns OPERATION_DENIED if not present |
 
-**Implementation Location:** `src/ctap.rs` lines 169-171, 212-215, `src/ui.rs`
+**Implementation Location:** `src/ctap.rs`, `src/ui.rs`
 
 ### 1.7 Storage & State Management
 
@@ -136,7 +136,7 @@ This document analyzes the rustyRPFKey implementation against the FIDO Alliance 
 | **authenticatorReset** | 0x07 | ✅ Implemented | **HIGH** - Mandatory command for factory reset |
 
 **Implementation:**  
-Section 6.7 - authenticatorReset implemented in `src/ctap.rs` lines 433-443 with user presence gating, clears all credentials and PIN state.
+Section 6.7 - authenticatorReset implemented in `src/ctap.rs` with user presence gating, clears all credentials and PIN state.
 
 **Status:** Fully functional, resets device to factory state.
 
@@ -302,7 +302,7 @@ While CTAP2 doesn't mandate specific storage encryption, security best practices
 - Document key hierarchy and security model
 
 #### 3.1.4 Private Key Derivation - Deterministic from Credential ID
-**Location:** `src/ctap.rs` lines 184, 373-383  
+**Location:** `src/ctap.rs`  
 **Issue:** Private keys derived deterministically from credential ID using `derive_private_key()`.
 
 **Security Concern:**  
@@ -319,7 +319,7 @@ CTAP2 doesn't mandate specific key storage, but requires protection equivalent t
 **Recommendation:** Document key derivation security model clearly, ensure master key protection is robust.
 
 #### 3.1.7 User Verification (UV) Always False
-**Location:** `src/ctap.rs` line 976  
+**Location:** `src/ctap.rs`  
 **Issue:** GetInfo reports `uv: false`, and the authenticator does not advertise built-in UV capability. However, the UV flag is now set in authenticator data when a valid PIN token is presented.
 
 **Specification Context:**  
@@ -368,7 +368,7 @@ CTAP2.1 mandates PIN protocol version 2 for enhanced security (HMAC-based token 
 **Remaining:** Implement PIN/UV protocol version 2 per CTAP2.1 specification.
 
 #### 3.2.3 TRNG Health Tests - Enabled and Functional
-**Location:** `src/rng.rs` lines 102-107, 131-138  
+**Location:** `src/rng.rs`  
 **Status:** TRNG health tests enabled and validated.
 
 **Implementation:**  
@@ -392,7 +392,7 @@ Cryptographic operations require high-quality randomness per NIST SP 800-90B.
 - Document failure recovery procedure
 
 #### 3.2.4 GetInfo - All Critical Fields Implemented
-**Location:** `src/ctap.rs` lines 1282-1450  
+**Location:** `src/ctap.rs`  
 **Status:** GetInfo returns comprehensive device capabilities.
 
 **Implemented Fields:**

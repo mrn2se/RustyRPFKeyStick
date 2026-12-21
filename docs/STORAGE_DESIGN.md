@@ -200,27 +200,17 @@ Core 1 → FIFO: MSG_RESP_FLUSHED
 ## Testing Flash Persistence
 
 ### Register + Power Cycle Test
-```bash
-# Register credential
-$ ./test_firmware.sh
-
-# Power cycle device
-$ sudo reboot
-
-# Verify credential persists
-$ ./test_firmware.sh
-
-# Expected: Credential count > 0 on second run
-```
+1. Register a credential (e.g. on webauthn.io, see [QUICKSTART.md](./QUICKSTART.md)).
+2. Unplug the key and plug it back in.
+3. Log in with the same credential.  Expected: login works and the display
+   still shows `Creds: 1` or more.  (In a `dev-mode` build the login fails:
+   storage is RAM-only.)
 
 ### Reset Test
-```bash
-# Reset clears all credentials and flushes immediately
-$ ./test_firmware.sh --reset
-
-# Expected: "Storage persisted successfully" in logs
-# Expected: Credential count = 0 on subsequent boots
-```
+1. Reset the key (e.g. Chrome: Settings → Privacy and security → Security →
+   Manage security keys → Reset security key).
+2. Expected: `Storage persisted successfully` in the debug log and
+   `Creds: 0` on the display, also after replugging.
 
 ## Future Enhancements
 

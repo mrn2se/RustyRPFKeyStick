@@ -1,7 +1,7 @@
 # FIDO2 Implementation Summary
 
 > **📋 For detailed FIDO2 CTAP2 specification compliance analysis, see [FIDO2_COMPLIANCE_ANALYSIS.md](./FIDO2_COMPLIANCE_ANALYSIS.md)**  
-> **📝 For prioritized TODO list, see [FIDO2_TODO.md](./FIDO2_TODO.md)**
+> **📝 For prioritized TODO list, see [FIDO2_TODO.md](../FIDO2_TODO.md)**
 
 ## What Was Implemented
 
@@ -139,8 +139,10 @@ This implementation provides a functional FIDO2/CTAP2 authenticator on the RP235
 
 ## Test Tooling
 
-- Primary: webauthn_debug.py + test_firmware.sh
-- Deprecated: commission_device.py, demo_fido2.py, test_fido2.py, test_usb.py, test_simple.py, test_presence_modes.py, test_noread.py
+- Host unit tests: `cargo test --lib --target x86_64-unknown-linux-gnu`
+- On device: a browser (webauthn.io or `testserve/fido2_demo.html` via
+  `start_server.sh`, see [QUICKSTART.md](./QUICKSTART.md)) or a CTAP2 client
+  library such as python-fido2
 
 ## Development Notes
 
@@ -184,7 +186,7 @@ For a comprehensive analysis of FIDO2 CTAP2 v2.2 specification compliance:
   - 📋 50+ prioritized TODO tasks
   - 📖 Specification references and compliance scorecard
 
-- **[FIDO2_TODO.md](./FIDO2_TODO.md)** - Quick reference TODO list
+- **[FIDO2_TODO.md](../FIDO2_TODO.md)** - Quick reference TODO list
   - 🔴 Critical priority tasks (security)
   - 🟡 High priority tasks (compliance)
   - 🟢 Medium/low priority tasks (features)

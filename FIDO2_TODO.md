@@ -24,7 +24,7 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - Impact: CRITICAL - Prevents pattern analysis
 
 - [x] **T1.7: Fix TRNG Health Tests** ✅ COMPLETED
-  - File: `src/rng.rs` lines 102-107, 131-138
+  - File: `src/rng.rs`
   - Status: Health tests enabled (VN/CRNGT/autocorr not bypassed); reseeds every 1024 bytes; checks error flags and returns Unavailable on test failure.
   - Follow-up: Add continuous test logging/alerts.
   - Impact: CRITICAL - RNG quality validated
@@ -32,12 +32,12 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
 ### Mandatory CTAP2 Features
 
 - [x] **T1.3: Implement excludeList Checking** ✅ COMPLETED
-  - File: `src/ctap.rs` lines 238-246
+  - File: `src/ctap.rs`
   - Status: All excludeList entries are parsed and each is checked; returns CTAP2_ERR_CREDENTIAL_EXCLUDED on any match.
   - Impact: HIGH - Spec compliance restored
 
 - [x] **T1.4: Implement authenticatorReset Command** ✅ COMPLETED
-  - File: `src/ctap.rs` lines 433-443
+  - File: `src/ctap.rs`
   - Status: Implemented with user presence gating; clears credentials/PIN via storage reset.
   - Follow-up: Persist immediately on reset to minimize power-loss window.
   - Impact: HIGH - Mandatory command for factory reset
@@ -54,7 +54,7 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - Impact: HIGH - Mandatory behavior
 
 - [ ] **T1.8: Credential Store Cleanup Flow**
-  - File: `src/ctap.rs`, `src/app.rs`, `webauthn_debug.py`
+  - File: `src/ctap.rs`, `src/app.rs`
   - Status: Host tool now purges local cred store on --reset; authenticatorReset flow present. Still missing selective credential deletion (credentialManagement) and non-reset cleanup.
   - Impact: HIGH - Blocks further registrations and testing
 
@@ -97,7 +97,7 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - WebAuthn Ref: §6.2.3, §6.1 (UV flag bit 2)
 
 - [ ] **T1.10: Set Authenticator Data Flags Correctly**
-  - File: `src/ctap.rs` line 976
+  - File: `src/ctap.rs`
   - Issue: UV flag now set when PIN verified; BE/BS/ED still unset and extensions not encoded
   - Fix: Implement logic to set BE (bit 3), BS (bit 4), ED (bit 7) based on operation context
   - Impact: HIGH - Spec non-compliance; RPs cannot make security decisions
@@ -110,17 +110,17 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
 ### CTAP2 Commands
 
 - [x] **T2.1: Implement Full allowList Processing** ✅ COMPLETED
-  - File: `src/ctap.rs` lines 323-340 (getAssertion function)
+  - File: `src/ctap.rs` (getAssertion function)
   - Status: Entire allowList parsed; all matching RP credentials collected and counted for multi-assertion.
   - Impact: HIGH - Multiple credentials per RP now supported
 
 - [x] **T2.2: Implement authenticatorGetNextAssertion** ✅ COMPLETED
-  - File: `src/ctap.rs` lines 387-431
+  - File: `src/ctap.rs`
   - Status: CTAP_CMD_GET_NEXT_ASSERTION implemented with pending list and original clientDataHash reuse.
   - Impact: HIGH - Required for multiple credentials per RP
 
 - [x] **T2.3: Expand GetInfo Response** ✅ COMPLETED
-  - File: `src/ctap.rs` lines 1282-1450 (GetInfoResponse struct)
+  - File: `src/ctap.rs` (GetInfoResponse struct)
   - Status: Returns versions, extensions, aaguid, options, maxMsgSize, pinUvAuthProtocols, maxCredentialCountInList, maxCredentialIdLength, transports, algorithms (ES256), firmwareVersion. `clientPin` now always present (false=not set, true=set) and `pinUvAuthToken: true` always advertised as static capability per CTAP2.2 §6.4.1.4.
   - Impact: HIGH - RP negotiation enabled
 
@@ -149,7 +149,7 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - Priority Extensions: credProtect (§10.1.3), prf/hmac-secret (§10.1.4)
 
 - [x] **T2.7: Advertise Multiple Algorithms** ✅ COMPLETED
-  - File: `src/ctap.rs`, `webauthn_debug.py`
+  - File: `src/ctap.rs`
   - Status: Authenticator now supports ES256 and Ed25519 (-7/-8), stores algorithm per credential, and encodes COSE keys/signatures accordingly; debug client requests the same set.
   - Impact: HIGH - Modern algorithms exposed to avoid "legacy" labeling
 

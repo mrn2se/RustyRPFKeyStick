@@ -71,7 +71,7 @@
    - PIN/UV protocol analysis
    - Detailed technical gaps
 
-3. **[FIDO2_TODO.md](./FIDO2_TODO.md)** (UPDATED)
+3. **[FIDO2_TODO.md](../FIDO2_TODO.md)** (UPDATED)
    - Quick-reference prioritized task list
    - Critical (🔴), High (🟡), Medium (🟢), Low (🔵) priorities
    - Now includes WebAuthn-specific tasks
@@ -86,7 +86,7 @@
    - Known limitations and not-production-ready items
    - Development notes
 
-5. **[README.md](./README.md)**
+5. **[README.md](../README.md)**
    - Project overview and quick start
    - Build/test instructions
    - High-level compliance status
@@ -260,13 +260,13 @@ const PRODUCTION_AAGUID: [u8; 16] = [
 
 ### Code Locations
 
-| Feature | Primary File | Line References |
-|---------|--------------|-----------------|
-| AAGUID | `src/ctap.rs` | Line 744 (attested cred data) |
-| Authenticator flags | `src/ctap.rs` | Lines 84-95 (constants), flag construction |
-| makeCredential | `src/ctap.rs` | Function implementation |
-| getAssertion | `src/ctap.rs` | Function implementation |
-| clientPIN | `src/ctap.rs` | Lines 638-850 |
+| Feature | Primary File | Where |
+|---------|--------------|-------|
+| AAGUID | `src/ctap.rs`, `build.rs` | `DEVICE_AAGUID`, `derive_aaguid_from_tag` |
+| Authenticator flags | `src/ctap.rs` | `AUTH_DATA_FLAG_*`, `build_authenticator_data` |
+| makeCredential | `src/ctap.rs` | `make_credential` |
+| getAssertion | `src/ctap.rs` | `get_assertion` |
+| clientPIN | `src/ctap.rs` | `client_pin` |
 | Credential storage | `src/storage.rs` | Entire file |
 | TRNG/RNG | `src/rng.rs` | Entire file |
 | CTAPHID transport | `src/ctaphid.rs` | Entire file |
@@ -319,8 +319,10 @@ const PRODUCTION_AAGUID: [u8; 16] = [
 
 ### Current Test Infrastructure
 
-- **Primary:** `webauthn_debug.py` - Full registration/authentication flow testing
-- **Helper:** `test_firmware.sh` - Automated testing script
+- **Host unit tests:** `cargo test --lib --target x86_64-unknown-linux-gnu` (storage, CBOR)
+- **On device:** registration/authentication with a browser (webauthn.io or
+  `testserve/fido2_demo.html`, see [QUICKSTART.md](./QUICKSTART.md)) or a
+  CTAP2 client library such as python-fido2
 - **Manual:** Physical button press testing with OLED display feedback
 
 ### Required for Production
