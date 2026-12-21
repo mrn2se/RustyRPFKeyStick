@@ -20,7 +20,7 @@
 //! - ✅ Signature counter, user presence, credential storage
 //! - ⚠️ AAGUID is derived from the `latest_release` git tag commit SHA (first 16 bytes); same value for all builds from that tag - WebAuthn §6.1
 //! - ⚠️ Attestation limited to "none" format - WebAuthn §6.5
-//! - ⚠️ UV via client PIN only; `clientPin` and `pinUvAuthToken` correctly advertised in GetInfo (CTAP2.2 §6.4.1.4); permission scoping (mc/ga bits) enforced; protocol v2 and alwaysUv still missing - WebAuthn §6.2.3
+//! - ⚠️ UV via client PIN only; `clientPin` advertised in GetInfo, `pinUvAuthToken` deliberately not (see `GetInfoResponse`); permission scoping (mc/ga bits) enforced; protocol v2 and alwaysUv still missing - WebAuthn §6.2.3
 //! - ❌ Extensions ignored (credProtect, hmac-secret) - WebAuthn §9-10
 //! - ❌ Resident keys not supported - WebAuthn §6.2.2
 

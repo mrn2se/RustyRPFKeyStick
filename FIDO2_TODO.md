@@ -121,14 +121,14 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
 
 - [x] **T2.3: Expand GetInfo Response** ✅ COMPLETED
   - File: `src/ctap.rs` (GetInfoResponse struct)
-  - Status: Returns versions, extensions, aaguid, options, maxMsgSize, pinUvAuthProtocols, maxCredentialCountInList, maxCredentialIdLength, transports, algorithms (ES256), firmwareVersion. `clientPin` now always present (false=not set, true=set) and `pinUvAuthToken: true` always advertised as static capability per CTAP2.2 §6.4.1.4.
+  - Status: Returns versions, extensions, aaguid, options, maxMsgSize, pinUvAuthProtocols, maxCredentialCountInList, maxCredentialIdLength, transports, algorithms (ES256), firmwareVersion. `clientPin` now always present (false=not set, true=set); `pinUvAuthToken` is deliberately not advertised (see `src/ctap.rs`).
   - Impact: HIGH - RP negotiation enabled
 
 ### PIN/UV Protocol
 
 - [x] **T2.4: Implement PIN/UV Auth Token Validation** ✅ COMPLETE (protocol v1)
   - File: `src/ctap.rs`, `src/storage.rs`, `src/security_core.rs`
-  - Status: `pin_token_valid` boolean + `token_issued_at: Option<u32>` added to `Storage` (RAM-only, never persisted). Token is rotated (fresh random bytes) on each successful `getPinToken` and the hardware µs timestamp is recorded. `is_pin_token_valid(now_us)` enforces a hard 10-minute expiry. Token is invalidated on any wrong-PIN entry. `verify_pin_auth` reads the timer and rejects stale or expired tokens. PIN-retry counter changes (and PIN hash writes) are flushed to flash **synchronously — before the CTAP response is signalled to Core 0** — eliminating the power-cut window that would otherwise allow retry-counter bypass. Permission scoping with bitfield (mc/ga/cm/be/lbw/acfg) and optional rpId binding implemented and enforced in `verify_pin_auth`. `changePIN` (subcommand 0x04) implemented. `getPinUvAuthTokenUsingPinWithPermissions` (subcommand 0x09) implemented. `clientPin` and `pinUvAuthToken` now correctly advertised in GetInfo per CTAP2.2 §6.4.1.4.
+  - Status: `pin_token_valid` boolean + `token_issued_at: Option<u32>` added to `Storage` (RAM-only, never persisted). Token is rotated (fresh random bytes) on each successful `getPinToken` and the hardware µs timestamp is recorded. `is_pin_token_valid(now_us)` enforces a hard 10-minute expiry. Token is invalidated on any wrong-PIN entry. `verify_pin_auth` reads the timer and rejects stale or expired tokens. PIN-retry counter changes (and PIN hash writes) are flushed to flash **synchronously — before the CTAP response is signalled to Core 0** — eliminating the power-cut window that would otherwise allow retry-counter bypass. Permission scoping with bitfield (mc/ga/cm/be/lbw/acfg) and optional rpId binding implemented and enforced in `verify_pin_auth`. `changePIN` (subcommand 0x04) implemented. `getPinUvAuthTokenUsingPinWithPermissions` (subcommand 0x09) implemented. `clientPin` is advertised in GetInfo; `pinUvAuthToken` is deliberately not.
   - Remaining: Protocol v2 is still tracked separately under T2.5.
   - Impact: HIGH - token expiry, retry persistence, permission scoping, and RP-ID scoping are implemented under protocol v1
 
@@ -225,10 +225,9 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - Fix: Fully integrate `minicbor` or expand manual parser
   - Impact: MEDIUM - Extensibility
 
-- [ ] **T5.2: Add Unit Tests**
-  - File: All source files
-  - Issue: No unit tests
-  - Fix: Add tests for CBOR, storage, CTAPHID, crypto
+- [x] **T5.2: Add Unit Tests** ✅ COMPLETED
+  - File: `src/ctap.rs`, `src/ctaphid.rs`, `src/otp_key.rs`, `src/storage.rs`
+  - Status: Run with `cargo test --lib --target x86_64-unknown-linux-gnu`. Hardware code (USB, display, OTP and flash access) is not covered.
   - Impact: HIGH - Code quality
 
 - [ ] **T5.3: Add Integration Tests**

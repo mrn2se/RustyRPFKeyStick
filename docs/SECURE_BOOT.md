@@ -79,9 +79,12 @@ Creates:
 ### Step 2 — Build and seal the firmware
 
 ```bash
-cargo build --release                 # production build, no dev features
+DEFMT_LOG=off cargo build --release   # no dev features, no debug log
 bash scripts/seal_firmware.sh
 ```
+
+Without `DEFMT_LOG=off` the firmware logs requests, including CTAP messages, to
+a debug probe.
 
 Produces:
 - `dist/rusty_rpf_key_stick-signed.elf` — the signed+hashed ELF to flash
@@ -199,6 +202,14 @@ flash stay valid. A device with secure boot rejects unsigned images.
 | Private signing key compromise | Attacker can sign firmware — keep the key in an HSM or air-gapped machine |
 | Signing key loss | Cannot update provisioned devices — back up in encrypted offline storage |
 | Rollback to old vulnerable firmware | `--rollback <version>` in `picotool seal` (not yet in `seal_firmware.sh`) |
+
+Not covered: **replaying old flash contents.** The PIN retry counter is stored in
+flash. Someone who holds the key can copy the encrypted flash, try PINs and write
+the copy back, and so gets more than eight attempts. The encryption does not
+prevent this, because the copy is a valid older state. Each round is slow: after
+three wrong PINs the key must be power-cycled, and the flash rewritten. Use a long
+PIN, not four digits, if this matters to you. A real fix needs a counter outside
+the flash, and OTP offers only a limited number of permanent bits for one.
 
 Not covered: invasive attacks (decapping, fault injection). The RP2350 glitch
 detector (`CRIT1.GLITCH_DETECTOR_*`) is not enabled by these scripts.
