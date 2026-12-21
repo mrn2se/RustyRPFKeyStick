@@ -20,7 +20,12 @@ type UsbReport = [u8; 64];
 // Override at build time: USB_VID=1209 USB_PID=0009 cargo build
 include!(concat!(env!("OUT_DIR"), "/usb_ids.rs"));
 
-// Queue for USB reports received in interrupt handler
+/// How often the host polls the endpoints; one 64-byte report per interval.
+const POLL_INTERVAL_MS: u8 = 5;
+
+// Queue for USB reports received in interrupt handler.  While it is full the
+// USB interrupt stays masked: the report then waits in the endpoint and the
+// hardware makes the host retry, so nothing is lost.
 static USB_REPORT_QUEUE: Mutex<RefCell<Deque<UsbReport, 4>>> =
     Mutex::new(RefCell::new(Deque::new()));
 
@@ -107,9 +112,12 @@ impl UsbCtap {
             *bus_slot = Some(UsbBusAllocator::new(usb_bus));
             let allocator = bus_slot.as_ref().unwrap();
 
-            // Use 64-byte HID reports (full-speed interrupt max packet size)
             let hid_slot = USB_HID.get();
-            *hid_slot = Some(HIDClass::new(allocator, FIDO_HID_REPORT_DESCRIPTOR, 64));
+            *hid_slot = Some(HIDClass::new(
+                allocator,
+                FIDO_HID_REPORT_DESCRIPTOR,
+                POLL_INTERVAL_MS,
+            ));
             let hid = hid_slot.as_mut().unwrap();
 
             let strings_slot = USB_STRINGS.get();
@@ -171,6 +179,9 @@ impl UsbCtap {
             let mut queue = USB_REPORT_QUEUE.borrow_ref_mut(cs);
             queue.pop_front()
         });
+        if report_opt.is_some() {
+            unmask_usb_interrupt();
+        }
 
         if let Some(report) = report_opt {
             let len = report
@@ -194,14 +205,25 @@ impl UsbCtap {
 
         let result = (self.hid).push_raw_input(buf);
 
-        // Safety: Re-enable USB interrupt (was enabled during init and must
-        // remain enabled for normal operation).
-        unsafe { NVIC::unmask(hal::pac::Interrupt::USBCTRL_IRQ) };
+        unmask_usb_interrupt();
 
         if let Ok(len) = result {
             defmt::debug!("USB: Wrote {} bytes to host", len);
         }
         result
+    }
+}
+
+fn report_queue_full() -> bool {
+    critical_section::with(|cs| USB_REPORT_QUEUE.borrow_ref(cs).is_full())
+}
+
+/// Re-enable the USB interrupt, unless there is no room for another report.
+fn unmask_usb_interrupt() {
+    if !report_queue_full() {
+        // Safety: the interrupt was enabled during init; the handler only
+        // relies on state that is initialized before that.
+        unsafe { NVIC::unmask(hal::pac::Interrupt::USBCTRL_IRQ) };
     }
 }
 
@@ -225,12 +247,11 @@ pub fn usb_interrupt() {
                     if len > 0 {
                         critical_section::with(|cs| {
                             let mut queue = USB_REPORT_QUEUE.borrow_ref_mut(cs);
-                            if queue.is_full() {
-                                defmt::warn!("USB: Report queue full, dropping data");
-                            } else {
-                                let _ = queue.push_back(report);
-                            }
+                            let _ = queue.push_back(report);
                         });
+                        if report_queue_full() {
+                            NVIC::mask(hal::pac::Interrupt::USBCTRL_IRQ);
+                        }
                     }
                 }
             }
