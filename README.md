@@ -40,6 +40,68 @@ setup.  In short:
 All flash and build scripts pass extra arguments to cargo, e.g.
 `./flash_usb.sh --features dev-mode`.
 
+## ⚙️ Build options
+
+The scripts above call cargo for you; to build by hand:
+
+```bash
+cargo build --release   # → target/thumbv8m.main-none-eabihf/release/rusty_rpf_key_stick
+cargo run --release     # build, flash via SWD debug probe (probe-rs), show the log
+```
+
+Options can be combined, e.g. `BUTTON_GPIO=5 BUTTON_ACTIVE=low ./flash_usb.sh --features dev-mode`:
+
+| Option | Effect |
+|--------|--------|
+| *(none)* | Standard build.  On first start it writes a random storage key permanently into the RP2350's OTP memory (rows 0x200–0x20F); see [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md) for locking it.  Only this build is a candidate for a production image. |
+| `--features dev-mode` | Never touches OTP; storage is RAM-only, so credentials are lost at power-off. |
+| `--features automatic_user_approval` | Approves every request without a button press after 1 s.  For automated tests only. |
+| `BUTTON_*=…` | Button wiring, see below. |
+| `USB_VID=1209 USB_PID=0009` | USB vendor/product ID (hex, no `0x`); default pid.codes 1209:0009. |
+
+The firmware requires the SSD1306 display on GPIO10–13.
+
+### Button wiring
+
+The user-presence button is configured at build time with environment
+variables.  The defaults match a touch module on GPIO27 (GND), GPIO28 (VCC)
+and GPIO29 (output, high when touched).
+
+| Variable          | Values               | Default |
+|-------------------|----------------------|---------|
+| `BUTTON_GPIO`     | 0–29                 | `29`    |
+| `BUTTON_ACTIVE`   | `high` / `low`       | `high`  |
+| `BUTTON_PULL`     | `up` / `down` / `none` | `up`  |
+| `BUTTON_GND_GPIO` | 0–29 / `none`        | `27`    |
+| `BUTTON_VCC_GPIO` | 0–29 / `none`        | `28`    |
+
+`BUTTON_GND_GPIO` and `BUTTON_VCC_GPIO` are driven low and high to power a
+touch module; set them to `none` if they are not needed.  Examples:
+
+```bash
+# Push button from GPIO5 to GND
+BUTTON_GPIO=5 BUTTON_ACTIVE=low BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
+
+# Push button from GPIO5 to 3V3
+BUTTON_GPIO=5 BUTTON_ACTIVE=high BUTTON_PULL=down BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
+```
+
+The build fails if a pin is used twice or clashes with the display
+(GPIO10–13) or the LED (GPIO16).  The `button_active_low` feature still
+works and is the same as `BUTTON_ACTIVE=low`.  Cargo rebuilds when a
+`BUTTON_*` variable changes.
+
+## 🧪 Testing
+
+```bash
+# Host unit tests (storage, CBOR)
+cargo test --lib --target x86_64-unknown-linux-gnu
+```
+
+On the device: register and log in with a browser
+(see [docs/QUICKSTART.md](./docs/QUICKSTART.md#6-try-it)) or with any CTAP2
+client such as [python-fido2](https://github.com/Yubico/python-fido2).
+
 ## 📚 Documentation
 
 - **[docs/QUICKSTART.md](./docs/QUICKSTART.md)** - Hardware, wiring, first flash and first login
@@ -79,79 +141,6 @@ All flash and build scripts pass extra arguments to cargo, e.g.
 - Secure boot is disabled by default, although the signing/provisioning scripts are present for production bring-up
 
 **See [docs/FIDO2_COMPLIANCE_ANALYSIS.md](./docs/FIDO2_COMPLIANCE_ANALYSIS.md) for complete details.**
-
-## 🏗️ Building
-
-```bash
-cargo build --release          # firmware: target/thumbv8m.main-none-eabihf/release/rusty_rpf_key_stick
-cargo run --release            # build + flash via SWD debug probe (probe-rs) + show log
-```
-
-## 🧪 Testing
-
-```bash
-# Host unit tests (storage, CBOR)
-cargo test --lib --target x86_64-unknown-linux-gnu
-```
-
-On the device: register and log in with a browser
-(see [docs/QUICKSTART.md](./docs/QUICKSTART.md#6-try-it)) or with any CTAP2
-client such as [python-fido2](https://github.com/Yubico/python-fido2).
-
-## ⚙️ Build Modes
-
-```bash
-# Standard firmware build
-cargo build --release
-
-# Development-only RAM-backed build: never touches OTP, credentials are
-# lost at power-off
-cargo build --release --features dev-mode
-
-# Automated-testing build that bypasses physical approval
-cargo build --release --features automatic_user_approval
-
-# Plain push button from GPIO29 to GND (or GPIO27) instead of a touch module
-BUTTON_ACTIVE=low cargo build --release
-
-# Custom USB VID/PID (hex values, no 0x prefix)
-USB_VID=1209 USB_PID=0009 cargo build --release
-```
-
-Only the standard build is a candidate for a production image.  On its first
-start it generates a random storage key and writes it permanently into the
-RP2350's OTP memory (rows 0x200–0x20F); see [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md)
-for locking it.  The firmware requires the SSD1306 display on GPIO10–13.
-
-### Button wiring
-
-The user-presence button is configured at build time with environment
-variables.  The defaults match a touch module on GPIO27 (GND), GPIO28 (VCC)
-and GPIO29 (output, high when touched).
-
-| Variable          | Values               | Default |
-|-------------------|----------------------|---------|
-| `BUTTON_GPIO`     | 0–29                 | `29`    |
-| `BUTTON_ACTIVE`   | `high` / `low`       | `high`  |
-| `BUTTON_PULL`     | `up` / `down` / `none` | `up`  |
-| `BUTTON_GND_GPIO` | 0–29 / `none`        | `27`    |
-| `BUTTON_VCC_GPIO` | 0–29 / `none`        | `28`    |
-
-`BUTTON_GND_GPIO` and `BUTTON_VCC_GPIO` are driven low and high to power a
-touch module; set them to `none` if they are not needed.  Examples:
-
-```bash
-# Push button from GPIO5 to GND
-BUTTON_GPIO=5 BUTTON_ACTIVE=low BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
-
-# Push button from GPIO5 to 3V3
-BUTTON_GPIO=5 BUTTON_ACTIVE=high BUTTON_PULL=down BUTTON_GND_GPIO=none BUTTON_VCC_GPIO=none cargo build --release
-```
-
-The build fails if a pin is used twice or clashes with the display
-(GPIO10–13) or the LED (GPIO16).  The `button_active_low` feature still
-works and is the same as `BUTTON_ACTIVE=low`.  Cargo rebuilds when a
-`BUTTON_*` variable changes.
 
 ## 📊 Compliance Status
 
