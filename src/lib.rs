@@ -4,6 +4,8 @@ pub mod cbor;
 #[cfg(test)]
 #[allow(dead_code)]
 mod ctap;
+#[cfg(test)]
+mod ctaphid;
 pub mod otp_key;
 pub mod storage;
 

@@ -8,9 +8,9 @@ use rp235x_hal as hal;
 use crate::ctap::*;
 use crate::ctaphid::{
     CMD_CANCEL, CMD_CBOR, CMD_INIT, CMD_MSG, CMD_PING, CMD_WINK, CtapHidAssembler,
-    ERR_CHANNEL_BUSY, ERR_INVALID_CMD, ERR_OTHER, KEEPALIVE_STATUS_PROCESSING,
-    KEEPALIVE_STATUS_UP_NEEDED, MAX_RESPONSE_FRAMES, build_error_response, build_init_response,
-    build_keepalive_response, build_response_packets, parse_packet,
+    ERR_CHANNEL_BUSY, ERR_INVALID_CMD, ERR_OTHER, EndpointBusy, KEEPALIVE_STATUS_PROCESSING,
+    KEEPALIVE_STATUS_UP_NEEDED, MAX_RESPONSE_FRAMES, TxQueue, build_error_response,
+    build_init_response, build_keepalive_response, build_response_packets, parse_packet,
 };
 use crate::multicore::{
     FLASH_WRITE_BUFFER, FLASH_WRITE_PENDING, FLASH_WRITE_SLOT, MAX_SHARED_BUFFER, MSG_CMD_FLUSH,
@@ -23,7 +23,6 @@ use crate::ui::Ui;
 use crate::usb_ctap::UsbCtap;
 use core::sync::atomic::Ordering;
 use cortex_m::asm::sev;
-use heapless::Vec;
 use rp235x_hal::fugit::MicrosDurationU64;
 use rp235x_hal::timer::Instant;
 use usb_device::UsbError;
@@ -41,7 +40,7 @@ pub struct App {
     error_deadline: Option<Instant>,
     error_message: heapless::String<32>,
     last_usb_activity: Instant,
-    tx_queue: Vec<[u8; 64], { 2 * MAX_RESPONSE_FRAMES }>,
+    tx_queue: TxQueue<{ 2 * MAX_RESPONSE_FRAMES }>,
     credential_count: usize,
     flush_requested: bool,
     flush_in_progress: bool,
@@ -180,7 +179,7 @@ impl App {
             error_deadline: None,
             error_message: heapless::String::new(),
             last_usb_activity,
-            tx_queue: Vec::new(),
+            tx_queue: TxQueue::new(),
             credential_count: 0,
             flush_requested: false,
             flush_in_progress: false,
@@ -507,9 +506,13 @@ impl App {
         if let Some(deadline) = self.next_keepalive {
             let now = self.timer.get_counter();
             if now >= deadline {
-                let (resp, _) =
-                    build_keepalive_response(self.ctap_in_flight_cid, self.keepalive_status);
-                self.enqueue_report(resp);
+                // If the host does not poll, a waiting keepalive is enough;
+                // more of them would leave no room for the response.
+                if self.tx_queue.is_empty() {
+                    let (resp, _) =
+                        build_keepalive_response(self.ctap_in_flight_cid, self.keepalive_status);
+                    self.enqueue_report(resp);
+                }
                 self.next_keepalive = Some(now + MicrosDurationU64::millis(100));
             }
         }
@@ -754,31 +757,15 @@ impl App {
     }
 
     fn enqueue_report(&mut self, report: [u8; 64]) {
-        match self.usb.write_report(&report) {
-            Ok(_) => {}
-            Err(UsbError::WouldBlock) => {
-                if self.tx_queue.push(report).is_err() {
-                    warn!("CTAPHID TX queue full, dropping report");
-                }
-            }
-            Err(_) => {
-                warn!("CTAPHID TX write failed");
-            }
+        let usb = &mut self.usb;
+        if !self.tx_queue.send(report, |r| write_to_endpoint(usb, r)) {
+            warn!("CTAPHID TX queue full, dropping report");
         }
     }
 
     fn flush_tx_queue(&mut self) {
-        while let Some(report) = self.tx_queue.first().copied() {
-            match self.usb.write_report(&report) {
-                Ok(_) => {
-                    let _ = self.tx_queue.remove(0);
-                }
-                Err(UsbError::WouldBlock) => break,
-                Err(_) => {
-                    let _ = self.tx_queue.remove(0);
-                }
-            }
-        }
+        let usb = &mut self.usb;
+        self.tx_queue.flush(|r| write_to_endpoint(usb, r));
     }
 
     fn set_error(&mut self, status: u8) {
@@ -814,5 +801,17 @@ impl App {
         self.error_message = message;
         self.error_deadline = Some(self.timer.get_counter() + MicrosDurationU64::secs(3));
         self.ui.set_led_error();
+    }
+}
+
+fn write_to_endpoint(usb: &mut UsbCtap, report: &[u8; 64]) -> Result<(), EndpointBusy> {
+    match usb.write_report(report) {
+        Err(UsbError::WouldBlock) => Err(EndpointBusy),
+        Err(_) => {
+            // Retrying would not help; drop the report.
+            warn!("CTAPHID TX write failed");
+            Ok(())
+        }
+        Ok(_) => Ok(()),
     }
 }

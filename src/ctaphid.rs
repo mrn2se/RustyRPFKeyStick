@@ -2,7 +2,7 @@
 
 #![allow(dead_code)]
 
-use heapless::Vec;
+use heapless::{Deque, Vec};
 
 pub const REPORT_SIZE: usize = 64;
 pub const INIT_DATA_SIZE: usize = 57;
@@ -251,6 +251,54 @@ pub fn build_response_packets(
     Ok(packets)
 }
 
+/// The endpoint still holds the previous report; try again later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointBusy;
+
+/// Reports waiting for the USB endpoint, sent strictly in order.
+///
+/// `write` hands one report to the endpoint.
+pub struct TxQueue<const N: usize> {
+    queue: Deque<[u8; REPORT_SIZE], N>,
+}
+
+impl<const N: usize> TxQueue<N> {
+    pub const fn new() -> Self {
+        Self {
+            queue: Deque::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Send a report behind everything already queued.
+    ///
+    /// Returns `false` if the queue is full and the report was dropped.
+    pub fn send(
+        &mut self,
+        report: [u8; REPORT_SIZE],
+        mut write: impl FnMut(&[u8; REPORT_SIZE]) -> Result<(), EndpointBusy>,
+    ) -> bool {
+        self.flush(&mut write);
+        if self.queue.is_empty() && write(&report).is_ok() {
+            return true;
+        }
+        self.queue.push_back(report).is_ok()
+    }
+
+    /// Hand over queued reports until the endpoint is busy.
+    pub fn flush(&mut self, mut write: impl FnMut(&[u8; REPORT_SIZE]) -> Result<(), EndpointBusy>) {
+        while let Some(report) = self.queue.front() {
+            if write(report).is_err() {
+                break;
+            }
+            self.queue.pop_front();
+        }
+    }
+}
+
 impl<const N: usize> CtapHidAssembler<N> {
     pub fn new() -> Self {
         Self {
@@ -333,5 +381,45 @@ impl<const N: usize> CtapHidAssembler<N> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_stay_in_order_when_the_host_polls_in_between() {
+        let mut queue = TxQueue::<8>::new();
+        let mut sent = std::vec::Vec::new();
+        // The endpoint takes one report whenever the host has polled.
+        let mut free = true;
+        for n in 0..6u8 {
+            // The host polls before every second report.
+            free |= n % 2 == 0;
+            assert!(queue.send([n; REPORT_SIZE], |r| {
+                if !core::mem::take(&mut free) {
+                    return Err(EndpointBusy);
+                }
+                sent.push(r[0]);
+                Ok(())
+            }));
+        }
+        assert!(!queue.is_empty());
+        queue.flush(|r| {
+            sent.push(r[0]);
+            Ok(())
+        });
+        assert_eq!(sent, [0, 1, 2, 3, 4, 5]);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn a_full_queue_reports_the_drop() {
+        let mut queue = TxQueue::<2>::new();
+        let busy = |_: &[u8; REPORT_SIZE]| Err(EndpointBusy);
+        assert!(queue.send([0; REPORT_SIZE], busy));
+        assert!(queue.send([1; REPORT_SIZE], busy));
+        assert!(!queue.send([2; REPORT_SIZE], busy));
     }
 }
