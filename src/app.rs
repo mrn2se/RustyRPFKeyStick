@@ -7,10 +7,11 @@ use rp235x_hal as hal;
 
 use crate::ctap::*;
 use crate::ctaphid::{
-    CMD_CANCEL, CMD_CBOR, CMD_INIT, CMD_MSG, CMD_PING, CMD_WINK, CtapHidAssembler,
-    ERR_CHANNEL_BUSY, ERR_INVALID_CMD, ERR_OTHER, EndpointBusy, KEEPALIVE_STATUS_PROCESSING,
-    KEEPALIVE_STATUS_UP_NEEDED, MAX_RESPONSE_FRAMES, TxQueue, build_error_response,
-    build_init_response, build_keepalive_response, build_response_packets, parse_packet,
+    BROADCAST_CID, CMD_CANCEL, CMD_CBOR, CMD_INIT, CMD_MSG, CMD_PING, CMD_WINK, CtapHidAssembler,
+    CtapHidReject, ERR_CHANNEL_BUSY, ERR_INVALID_CMD, ERR_OTHER, EndpointBusy,
+    KEEPALIVE_STATUS_PROCESSING, KEEPALIVE_STATUS_UP_NEEDED, MAX_RESPONSE_FRAMES, TxQueue,
+    build_error_response, build_init_response, build_keepalive_response, build_response_packets,
+    parse_packet,
 };
 use crate::multicore::{
     FLASH_WRITE_BUFFER, FLASH_WRITE_PENDING, FLASH_WRITE_SLOT, MAX_SHARED_BUFFER, MSG_CMD_FLUSH,
@@ -47,6 +48,11 @@ pub struct App {
     /// Last time the display content was refreshed (used to rate-limit updates).
     last_display_update: Instant,
     ctap_in_flight: bool,
+    /// The host restarted the channel: do not send the response to its old
+    /// request.
+    discard_response: bool,
+    /// The host cancelled the request before the button was needed.
+    cancel_requested: bool,
     /// CID of the in-flight CTAP request (for keepalive packets).
     ctap_in_flight_cid: u32,
     /// When to send the next keepalive (None = no keepalive pending).
@@ -185,6 +191,8 @@ impl App {
             flush_in_progress: false,
             last_display_update: last_usb_activity,
             ctap_in_flight: false,
+            discard_response: false,
+            cancel_requested: false,
             ctap_in_flight_cid: 0,
             next_keepalive: None,
             keepalive_status: 0,
@@ -204,6 +212,9 @@ impl App {
                     self.next_keepalive = None;
                     self.led_activity_deadline =
                         Some(self.timer.get_counter() + MicrosDurationU64::millis(500));
+                    if core::mem::take(&mut self.discard_response) {
+                        continue;
+                    }
                     // Read CTAP response from shared buffer
                     let response = SHARED_STATE.ctap_buffer.read_response();
                     let cid =
@@ -283,6 +294,13 @@ impl App {
                         }
                     }
                 }
+                MSG_REQ_USER_PRESENCE if self.cancel_requested => {
+                    self.next_keepalive = None;
+                    self.sio
+                        .fifo
+                        .write_blocking(MSG_RESP_USER_ABSENT | 1 /* cancelled */);
+                    sev();
+                }
                 MSG_REQ_USER_PRESENCE => {
                     // Core 1 needs user presence.  Start the button-press
                     // ceremony.  The CID for keepalives is in the shared
@@ -358,6 +376,7 @@ impl App {
                 self.ui.set_led_activity();
                 debug!("CTAPHID report received len={=usize}", len);
                 debug!("CTAPHID report bytes={=[u8]:02x}", &report[..len]);
+                let now_us = self.last_usb_activity.ticks();
                 if let Ok(packet) = parse_packet(&report) {
                     match &packet {
                         crate::ctaphid::CtapHidPacket::Init { cid, cmd, len, .. } => {
@@ -370,7 +389,7 @@ impl App {
                             debug!("CTAPHID packet cont cid={=u32} seq={=u8}", *cid, *seq);
                         }
                     }
-                    match self.ctaphid.ingest(packet) {
+                    match self.ctaphid.ingest(packet, now_us) {
                         Ok(Some(message)) => {
                             let cid = message.cid;
                             debug!(
@@ -384,7 +403,14 @@ impl App {
                                     if message.data.len() >= 8 {
                                         let mut nonce = [0u8; 8];
                                         nonce.copy_from_slice(&message.data[..8]);
-                                        let new_cid = self.allocate_cid();
+                                        // INIT on a channel in use restarts that
+                                        // channel; it keeps its ID.
+                                        let new_cid = if cid == BROADCAST_CID {
+                                            self.allocate_cid()
+                                        } else {
+                                            self.abort_ctap_request(cid);
+                                            cid
+                                        };
                                         let (resp, _) = build_init_response(cid, &nonce, new_cid);
                                         self.enqueue_report(resp);
                                     } else {
@@ -441,18 +467,7 @@ impl App {
                                 }
                                 CMD_CANCEL => {
                                     debug!("CTAPHID CANCEL received cid={=u32}", cid);
-                                    if self.up_wait.take().is_some() {
-                                        // Abort the UP ceremony — tell Core 1
-                                        // that UP was denied so it returns the
-                                        // appropriate error.
-                                        self.confirm_deadline = None;
-                                        self.next_keepalive = None;
-                                        self.sio.fifo.write_blocking(
-                                            MSG_RESP_USER_ABSENT | 1, // 1 = cancelled
-                                        );
-                                        sev();
-                                        self.ui.set_led_idle();
-                                    }
+                                    self.cancel_user_presence(cid);
                                     return;
                                 }
                                 CMD_MSG => {
@@ -486,12 +501,15 @@ impl App {
                             }
                         }
                         Ok(None) => {}
-                        Err(_) => {
-                            let (resp, _) = build_error_response(0xFFFFFFFF, ERR_INVALID_CMD);
-                            self.enqueue_report(resp);
-                        }
+                        Err(rejected) => self.send_reject(rejected),
                     }
                 } // end if let Ok(packet)
+            } else {
+                // No packet waiting: is an unfinished message overdue?
+                let now_us = self.timer.get_counter().ticks();
+                if let Some(rejected) = self.ctaphid.check_timeout(now_us) {
+                    self.send_reject(rejected);
+                }
             } // end if len > 0
         } // end if let Ok(len)
 
@@ -714,7 +732,45 @@ impl App {
     fn allocate_cid(&mut self) -> u32 {
         let cid = self.next_cid;
         self.next_cid = self.next_cid.wrapping_add(1);
+        // 0 and the broadcast channel are reserved.
+        if matches!(self.next_cid, 0 | BROADCAST_CID) {
+            self.next_cid = 1;
+        }
         cid
+    }
+
+    fn send_reject(&mut self, rejected: CtapHidReject) {
+        let (resp, _) = build_error_response(rejected.cid, rejected.code);
+        self.enqueue_report(resp);
+    }
+
+    /// Do not wait for the button any longer if the pending request came from
+    /// channel `cid`.  Core 1 then answers it with KEEPALIVE_CANCEL.
+    fn cancel_user_presence(&mut self, cid: u32) {
+        if !self.ctap_in_flight || cid != self.ctap_in_flight_cid {
+            return;
+        }
+        if self.up_wait.take().is_none() {
+            // Core 1 has not asked for the button yet.
+            self.cancel_requested = true;
+            return;
+        }
+        self.confirm_deadline = None;
+        self.next_keepalive = None;
+        self.sio
+            .fifo
+            .write_blocking(MSG_RESP_USER_ABSENT | 1 /* cancelled */);
+        sev();
+        self.ui.set_led_idle();
+    }
+
+    /// Give up the request of channel `cid`, without sending its response.
+    fn abort_ctap_request(&mut self, cid: u32) {
+        if self.ctap_in_flight && cid == self.ctap_in_flight_cid {
+            self.cancel_user_presence(cid);
+            self.next_keepalive = None;
+            self.discard_response = true;
+        }
     }
 
     fn respond_cbor(&mut self, cid: u32, data: &[u8]) {
@@ -741,6 +797,8 @@ impl App {
         // Latch the in-flight flag so new CBOR requests are rejected
         // while Core 1 is processing.
         self.ctap_in_flight = true;
+        self.discard_response = false;
+        self.cancel_requested = false;
         self.ctap_in_flight_cid = cid;
         let now = self.timer.get_counter();
         self.next_keepalive = Some(now + MicrosDurationU64::millis(100));

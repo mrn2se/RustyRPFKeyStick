@@ -195,10 +195,9 @@ Quick reference guide for implementing missing/incorrect FIDO2 features.
   - Fix: Add CMD_MSG (0x03) support, implement U2F_REGISTER/U2F_AUTHENTICATE
   - Impact: LOW - Older U2F clients not supported
 
-- [ ] **T3.6: Implement CTAPHID_CANCEL**
+- [x] **T3.6: Implement CTAPHID_CANCEL** ✅ COMPLETED
   - File: `src/ctaphid.rs`, `src/app.rs`, `src/ctap.rs`
-  - Issue: Cannot cancel pending operations
-  - Fix: Add CMD_CANCEL (0x11) support, add cancellation flag checks
+  - Status: Ends the wait for the button if it comes from the channel of the pending request; ignored otherwise.
   - Impact: LOW - UX improvement
 
 ### Production Features

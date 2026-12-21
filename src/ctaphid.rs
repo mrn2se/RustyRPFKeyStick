@@ -10,6 +10,12 @@ pub const CONT_DATA_SIZE: usize = 59;
 /// One init packet plus the continuation packets for a 1024-byte message.
 pub const MAX_RESPONSE_FRAMES: usize = 1 + (1024 - INIT_DATA_SIZE).div_ceil(CONT_DATA_SIZE);
 
+/// Channel for CTAPHID_INIT requests that ask for a new channel.
+pub const BROADCAST_CID: u32 = 0xFFFF_FFFF;
+
+/// Longest pause between two packets of one message.
+pub const MESSAGE_TIMEOUT_US: u64 = 500_000;
+
 pub const CMD_PING: u8 = 0x01;
 pub const CMD_MSG: u8 = 0x03;
 pub const CMD_INIT: u8 = 0x06;
@@ -99,9 +105,14 @@ impl CtapHidInitResponsePayload {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CtapHidError {
     InvalidPacket,
-    Sequence,
     Overflow,
-    LengthMismatch,
+}
+
+/// A packet the assembler refused: send `code` to channel `cid`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CtapHidReject {
+    pub cid: u32,
+    pub code: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +166,8 @@ pub struct CtapHidAssembler<const N: usize> {
     len: u16,
     next_seq: u8,
     active: bool,
+    /// When the last packet of the unfinished message arrived.
+    last_packet_us: u64,
     buffer: Vec<u8, N>,
 }
 
@@ -307,6 +320,7 @@ impl<const N: usize> CtapHidAssembler<N> {
             len: 0,
             next_seq: 0,
             active: false,
+            last_packet_us: 0,
             buffer: Vec::new(),
         }
     }
@@ -320,10 +334,27 @@ impl<const N: usize> CtapHidAssembler<N> {
         self.buffer.clear();
     }
 
+    /// Drop a message whose sender went silent, so that it does not block the
+    /// other channels.  Call only when no received packet is waiting.
+    pub fn check_timeout(&mut self, now_us: u64) -> Option<CtapHidReject> {
+        if !self.active || now_us.saturating_sub(self.last_packet_us) < MESSAGE_TIMEOUT_US {
+            return None;
+        }
+        Some(self.abort(ERR_MSG_TIMEOUT))
+    }
+
+    fn abort(&mut self, code: u8) -> CtapHidReject {
+        let cid = self.cid;
+        self.reset();
+        CtapHidReject { cid, code }
+    }
+
+    /// Add a packet; returns the message once it is complete.
     pub fn ingest(
         &mut self,
         packet: CtapHidPacket<'_>,
-    ) -> Result<Option<CtapHidMessage<N>>, CtapHidError> {
+        now_us: u64,
+    ) -> Result<Option<CtapHidMessage<N>>, CtapHidReject> {
         match packet {
             CtapHidPacket::Init {
                 cid,
@@ -331,54 +362,69 @@ impl<const N: usize> CtapHidAssembler<N> {
                 len,
                 data,
             } => {
-                self.reset();
+                let len = len as usize;
+                if self.active && cid == self.cid {
+                    // CTAPHID_INIT resynchronizes the channel.
+                    let rejected = self.abort(ERR_INVALID_SEQ);
+                    if cmd != CMD_INIT {
+                        return Err(rejected);
+                    }
+                } else if self.active {
+                    // INIT and CANCEL fit in one packet and do not disturb the
+                    // message being received; anything else has to wait.
+                    if !matches!(cmd, CMD_INIT | CMD_CANCEL) || len > data.len() {
+                        return Err(CtapHidReject {
+                            cid,
+                            code: ERR_CHANNEL_BUSY,
+                        });
+                    }
+                }
+                if len > N {
+                    return Err(CtapHidReject {
+                        cid,
+                        code: ERR_INVALID_LEN,
+                    });
+                }
+                if len <= data.len() {
+                    let data = Vec::from_slice(&data[..len]).unwrap_or_default();
+                    return Ok(Some(CtapHidMessage { cid, cmd, data }));
+                }
+
                 self.cid = cid;
                 self.cmd = cmd;
-                self.len = len;
+                self.len = len as u16;
+                self.next_seq = 0;
                 self.active = true;
-
-                let take = core::cmp::min(len as usize, data.len());
-                self.buffer
-                    .extend_from_slice(&data[..take])
-                    .map_err(|_| CtapHidError::Overflow)?;
-
-                if self.buffer.len() >= len as usize {
-                    let msg = CtapHidMessage {
-                        cid: self.cid,
-                        cmd: self.cmd,
-                        data: self.buffer.clone(),
-                    };
-                    self.reset();
-                    Ok(Some(msg))
-                } else {
-                    Ok(None)
-                }
+                self.last_packet_us = now_us;
+                self.buffer.clear();
+                let _ = self.buffer.extend_from_slice(data);
+                Ok(None)
             }
             CtapHidPacket::Cont { cid, seq, data } => {
-                if !self.active || cid != self.cid || seq != self.next_seq {
-                    return Err(CtapHidError::Sequence);
+                if !self.active || cid != self.cid {
+                    // Belongs to a message that was already refused.
+                    return Ok(None);
+                }
+                if seq != self.next_seq {
+                    return Err(self.abort(ERR_INVALID_SEQ));
                 }
                 self.next_seq = self.next_seq.wrapping_add(1);
+                self.last_packet_us = now_us;
 
+                // Fits: `len` was checked against the buffer size.
                 let remaining = self.len as usize - self.buffer.len();
                 let take = core::cmp::min(remaining, data.len());
-                self.buffer
-                    .extend_from_slice(&data[..take])
-                    .map_err(|_| CtapHidError::Overflow)?;
-
-                if self.buffer.len() == self.len as usize {
-                    let msg = CtapHidMessage {
-                        cid: self.cid,
-                        cmd: self.cmd,
-                        data: self.buffer.clone(),
-                    };
-                    self.reset();
-                    Ok(Some(msg))
-                } else if self.buffer.len() < self.len as usize {
-                    Ok(None)
-                } else {
-                    Err(CtapHidError::LengthMismatch)
+                let _ = self.buffer.extend_from_slice(&data[..take]);
+                if take < remaining {
+                    return Ok(None);
                 }
+                let msg = CtapHidMessage {
+                    cid: self.cid,
+                    cmd: self.cmd,
+                    data: self.buffer.clone(),
+                };
+                self.reset();
+                Ok(Some(msg))
             }
         }
     }
@@ -387,6 +433,110 @@ impl<const N: usize> CtapHidAssembler<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const A: u32 = 0x0A0A0A0A;
+    const B: u32 = 0x0B0B0B0B;
+
+    type Assembler = CtapHidAssembler<1024>;
+
+    fn init(cid: u32, cmd: u8, len: u16) -> CtapHidPacket<'static> {
+        CtapHidPacket::Init {
+            cid,
+            cmd,
+            len,
+            data: &[1; INIT_DATA_SIZE],
+        }
+    }
+
+    fn cont(cid: u32, seq: u8) -> CtapHidPacket<'static> {
+        CtapHidPacket::Cont {
+            cid,
+            seq,
+            data: &[2; CONT_DATA_SIZE],
+        }
+    }
+
+    fn reject<T>(cid: u32, code: u8) -> Result<T, CtapHidReject> {
+        Err(CtapHidReject { cid, code })
+    }
+
+    #[test]
+    fn largest_message_round_trips() {
+        let data: std::vec::Vec<u8> = (0..1024).map(|n| n as u8).collect();
+        let packets = build_response_packets(A, CMD_PING, &data).unwrap();
+        let mut asm = Assembler::new();
+        let (last, first) = packets.split_last().unwrap();
+        for packet in first {
+            assert_eq!(asm.ingest(parse_packet(packet).unwrap(), 0), Ok(None));
+        }
+        let msg = asm.ingest(parse_packet(last).unwrap(), 0).unwrap().unwrap();
+        assert_eq!((msg.cid, msg.cmd, &msg.data[..]), (A, CMD_PING, &data[..]));
+    }
+
+    #[test]
+    fn other_channels_cannot_disturb_a_message() {
+        let mut asm = Assembler::new();
+        assert_eq!(asm.ingest(init(A, CMD_CBOR, 150), 0), Ok(None));
+        assert_eq!(
+            asm.ingest(init(B, CMD_PING, 10), 0),
+            reject(B, ERR_CHANNEL_BUSY)
+        );
+        assert_eq!(
+            asm.ingest(init(B, CMD_CBOR, 2000), 0),
+            reject(B, ERR_CHANNEL_BUSY)
+        );
+        assert_eq!(asm.ingest(cont(B, 0), 0), Ok(None));
+        // These are answered at once.
+        for (cid, cmd, len) in [(BROADCAST_CID, CMD_INIT, 8), (B, CMD_CANCEL, 0)] {
+            let msg = asm.ingest(init(cid, cmd, len), 0).unwrap().unwrap();
+            assert_eq!((msg.cid, msg.cmd, msg.data.len()), (cid, cmd, len as usize));
+        }
+        assert_eq!(asm.ingest(cont(A, 0), 0), Ok(None));
+        let msg = asm.ingest(cont(A, 1), 0).unwrap().unwrap();
+        assert_eq!((msg.cid, msg.data.len()), (A, 150));
+    }
+
+    #[test]
+    fn init_on_the_same_channel_restarts_it() {
+        let mut asm = Assembler::new();
+        assert_eq!(asm.ingest(init(A, CMD_CBOR, 150), 0), Ok(None));
+        let msg = asm.ingest(init(A, CMD_INIT, 8), 0).unwrap().unwrap();
+        assert_eq!((msg.cid, msg.cmd), (A, CMD_INIT));
+        // The old message is gone, its remaining packets are ignored.
+        assert_eq!(asm.ingest(cont(A, 0), 0), Ok(None));
+        assert_eq!(asm.ingest(init(B, CMD_CBOR, 150), 0), Ok(None));
+    }
+
+    #[test]
+    fn malformed_messages_are_answered_on_their_channel() {
+        let mut asm = Assembler::new();
+        assert_eq!(
+            asm.ingest(init(A, CMD_CBOR, 1025), 0),
+            reject(A, ERR_INVALID_LEN)
+        );
+        for bad in [cont(A, 1), init(A, CMD_PING, 4)] {
+            assert_eq!(asm.ingest(init(A, CMD_CBOR, 150), 0), Ok(None));
+            assert_eq!(asm.ingest(bad, 0), reject(A, ERR_INVALID_SEQ));
+        }
+        // The device is free again after each of them.
+        assert!(asm.ingest(init(B, CMD_PING, 4), 0).unwrap().is_some());
+    }
+
+    #[test]
+    fn an_abandoned_message_times_out() {
+        let mut asm = Assembler::new();
+        assert_eq!(asm.check_timeout(MESSAGE_TIMEOUT_US), None);
+        assert_eq!(asm.ingest(init(A, CMD_CBOR, 150), 0), Ok(None));
+        assert_eq!(asm.ingest(cont(A, 0), 400_000), Ok(None));
+        assert_eq!(asm.check_timeout(MESSAGE_TIMEOUT_US), None);
+        let late = 400_000 + MESSAGE_TIMEOUT_US;
+        let expected = CtapHidReject {
+            cid: A,
+            code: ERR_MSG_TIMEOUT,
+        };
+        assert_eq!(asm.check_timeout(late), Some(expected));
+        assert_eq!(asm.ingest(init(B, CMD_CBOR, 150), late), Ok(None));
+    }
 
     #[test]
     fn reports_stay_in_order_when_the_host_polls_in_between() {
