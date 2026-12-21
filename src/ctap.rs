@@ -334,17 +334,14 @@ impl Ctap {
             return Err(CTAP2_ERR_UP_REQUIRED);
         }
 
+        let rp_id_hash = sha256(&request.rp_id);
         for exclude_id in request.exclude_list.iter() {
-            if storage
-                .find_credential(exclude_id)
-                .map_err(|_| CTAP2_ERR_INVALID_CBOR)?
-                .is_some()
-            {
+            // Only credentials of this relying party count.
+            if find_record(storage, exclude_id, &rp_id_hash)?.is_some() {
                 return Err(CTAP2_ERR_CREDENTIAL_EXCLUDED);
             }
         }
 
-        let rp_id_hash = sha256(&request.rp_id);
         let cred_id = self.generate_credential_id(
             &request.client_data_hash,
             &rp_id_hash,
@@ -1549,6 +1546,20 @@ fn generate_private_key(algorithm: SupportedAlg, rng: &mut RngProvider) -> Resul
     }
 }
 
+/// Look up a credential by ID, if it belongs to the given relying party.
+fn find_record(
+    storage: &Storage,
+    cred_id: &[u8],
+    rp_id_hash: &[u8; 32],
+) -> Result<Option<CredentialRecord>, u8> {
+    let stored = storage
+        .find_credential(cred_id)
+        .map_err(|_| CTAP2_ERR_INVALID_CBOR)?;
+    Ok(stored
+        .and_then(|data| CredentialRecord::from_slice(&data))
+        .filter(|record| record.rp_id_hash == *rp_id_hash))
+}
+
 fn verify_pin_auth(
     storage: &Storage,
     client_data_hash: &[u8; 32],
@@ -2195,6 +2206,29 @@ mod tests {
 
         let body = get_assertion_body("example.com", &[&id], 1, &option(0x05, "uv", true));
         assert_eq!(dev.send(0x02, &body, true).0, CTAP2_ERR_PIN_REQUIRED);
+    }
+
+    #[test]
+    fn exclude_list_only_matches_the_same_relying_party() {
+        let mut dev = Device::new();
+        let id = register(&mut dev, "example.com");
+        let mut exclude = Vec::<u8, 128>::new();
+        exclude
+            .push_kv(0x05, |b| {
+                b.push_array(&[id.as_slice()], |b, id| {
+                    b.push_map_start(2)?;
+                    b.push_kv_text("id", |b| b.push_bytes(id))?;
+                    b.push_kv_text("type", |b| b.push_text("public-key"))
+                })
+            })
+            .unwrap();
+        for (rp, expected) in [
+            ("other.example", CTAP2_OK),
+            ("example.com", CTAP2_ERR_CREDENTIAL_EXCLUDED),
+        ] {
+            let body = make_credential_body(rp, -7, 1, &exclude);
+            assert_eq!(dev.send(0x01, &body, true).0, expected, "{rp}");
+        }
     }
 
     #[test]
