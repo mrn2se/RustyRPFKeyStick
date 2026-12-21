@@ -16,15 +16,16 @@ flowchart TD
 
     E --> F1[Core 1: SecurityCore::init]
     F1 --> G1[Init TRNG + health tests]
-    G1 --> H1[Seed ChaCha20 CSPRNG]
-    H1 --> I1[Storage::new_flash_with_status]
+    G1 --> G2{Seed\navailable?}
+    G2 -- No --> X1([Report startup error:\nCore 0 shows it and\nrejects all requests])
+    G2 -- Yes --> H1[Seed ChaCha20 CSPRNG]
+    H1 --> M1[Commissioning: read or provision OTP key]
+    M1 --> I1[Storage::new_flash_with_device_key]
     I1 --> J1{Valid flash slot\nfound?}
     J1 -- Yes --> K1[Load credentials from flash]
     J1 -- No --> L1[Start with empty storage]
-    K1 --> M1[Commissioning::initialize_device]
-    L1 --> M1
-    M1 --> N1[Set CORE1_READY = true]
-    N1 --> O1([Core 1: enter tick loop])
+    K1 --> O1([Core 1: enter tick loop])
+    L1 --> O1
 
     E --> F0[Core 0: App::init]
     F0 --> G0[Init watchdog + clocks]

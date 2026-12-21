@@ -17,6 +17,14 @@ impl core::fmt::Display for RngError {
 
 impl core::error::Error for RngError {}
 
+/// Longest time to wait for one 192-bit block from the TRNG.
+const CAPTURE_TIMEOUT_US: u32 = 3_000_000;
+/// CPU cycles per microsecond at the 150 MHz system clock.
+const CYCLES_PER_US: u32 = 150;
+
+/// How often to try to get the initial seed from the TRNG.
+const SEED_ATTEMPTS: usize = 5;
+
 pub struct RngProvider {
     csprng: ChaCha20Rng,
     reseed_bytes: usize,
@@ -26,17 +34,23 @@ pub struct RngProvider {
 }
 
 impl RngProvider {
-    pub fn new(trng: hal::pac::TRNG, resets: &mut hal::pac::RESETS) -> Self {
+    /// Seed the CSPRNG from the TRNG.
+    ///
+    /// Fails if the TRNG delivers no seed.  There is no fallback: every key
+    /// of the device, including the permanent OTP key, depends on this seed.
+    pub fn new(trng: hal::pac::TRNG, resets: &mut hal::pac::RESETS) -> Result<Self, RngError> {
         Self::release_trng_reset(resets);
-        // Initialize with a seed from TRNG; fall back to a fixed seed if unavailable.
-        let seed = Self::trng_seed(&trng).unwrap_or([0u8; 32]);
-        Self {
+        // A healthy TRNG trips its health tests now and then; try again.
+        let seed = (0..SEED_ATTEMPTS)
+            .find_map(|_| Self::trng_seed(&trng).ok())
+            .ok_or(RngError::Unavailable)?;
+        Ok(Self {
             csprng: ChaCha20Rng::from_seed(seed),
             reseed_bytes: 0,
             trng,
             #[cfg(test)]
             test_mode: false,
-        }
+        })
     }
 
     /// Create a test RNG with a fixed seed for deterministic testing.
@@ -147,20 +161,21 @@ fn trng_capture_words(trng: &hal::pac::TRNG) -> Result<[u32; 6], RngError> {
     // Enable entropy source.
     trng.rnd_source_enable().write(|w| w.rnd_src_en().set_bit());
 
-    // Wait for TRNG not busy and EHR_VALID set.
-    let mut spins = 0u32;
-    while trng.trng_busy().read().trng_busy().bit_is_set() {
-        spins = spins.wrapping_add(1);
-        if spins > 5_000_000 {
+    // Wait for the 192 bits.  At this sample rate that takes a good part of a
+    // second, so bound it by time and not by how fast this loop runs.
+    let mut waited_us = 0u32;
+    while trng.trng_busy().read().trng_busy().bit_is_set()
+        || trng.trng_valid().read().ehr_valid().bit_is_clear()
+    {
+        let isr = trng.rng_isr().read();
+        let failed = isr.vn_err().bit_is_set()
+            || isr.crngt_err().bit_is_set()
+            || isr.autocorr_err().bit_is_set();
+        if failed || waited_us >= CAPTURE_TIMEOUT_US {
             return Err(RngError::Unavailable);
         }
-    }
-
-    while trng.trng_valid().read().ehr_valid().bit_is_clear() {
-        spins = spins.wrapping_add(1);
-        if spins > 10_000_000 {
-            return Err(RngError::Unavailable);
-        }
+        cortex_m::asm::delay(10 * CYCLES_PER_US);
+        waited_us += 10;
     }
 
     let isr = trng.rng_isr().read();

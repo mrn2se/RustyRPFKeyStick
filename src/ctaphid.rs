@@ -30,6 +30,7 @@ pub const ERR_MSG_TIMEOUT: u8 = 0x05;
 pub const ERR_CHANNEL_BUSY: u8 = 0x06;
 pub const ERR_LOCK_REQUIRED: u8 = 0x0A;
 pub const ERR_INVALID_CHANNEL: u8 = 0x0B;
+pub const ERR_OTHER: u8 = 0x7F;
 
 pub const KEEPALIVE_STATUS_PROCESSING: u8 = 0x01;
 pub const KEEPALIVE_STATUS_UP_NEEDED: u8 = 0x02;

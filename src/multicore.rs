@@ -6,7 +6,7 @@
 //! For inter-processor communications, see [`rp235x_hal::sio::SioFifo`] and [`rp235x_hal::sio::Spinlock0`]
 
 use core::cell::RefCell;
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use critical_section::Mutex;
 use heapless::Vec;
 
@@ -153,6 +153,39 @@ impl SharedState {
 
 /// Global shared state instance
 pub static SHARED_STATE: SharedState = SharedState::new();
+
+/// Reason why Core 1 could not start.  Without a random source or a storage
+/// key the security core must not run; Core 0 shows the error and rejects all
+/// CTAP requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
+#[repr(u8)]
+pub enum StartupError {
+    Rng = 1,
+}
+
+impl StartupError {
+    /// Short text for the display.
+    pub fn message(self) -> &'static str {
+        match self {
+            StartupError::Rng => "RNG failure",
+        }
+    }
+}
+
+static STARTUP_ERROR: AtomicU8 = AtomicU8::new(0);
+
+/// Report that Core 1 failed to start (Core 1).
+pub fn set_startup_error(error: StartupError) {
+    STARTUP_ERROR.store(error as u8, Ordering::Release);
+}
+
+/// The error that kept Core 1 from starting, if any (Core 0).
+pub fn startup_error() -> Option<StartupError> {
+    match STARTUP_ERROR.load(Ordering::Acquire) {
+        1 => Some(StartupError::Rng),
+        _ => None,
+    }
+}
 
 // Flash write coordination
 // Core 1 writes serialized data to this buffer and signals Core 0.

@@ -75,7 +75,16 @@ fn core1_main(
     resets: &mut hal::pac::RESETS,
     timer: hal::Timer<hal::timer::CopyableTimer0>,
 ) -> ! {
-    let mut security_core = security_core::SecurityCore::init(trng, resets, timer);
+    let mut security_core = match security_core::SecurityCore::init(trng, resets, timer) {
+        Ok(core) => core,
+        Err(e) => {
+            error!("Core 1: Startup failed: {:?}", e);
+            multicore::set_startup_error(e);
+            loop {
+                cortex_m::asm::wfe();
+            }
+        }
+    };
 
     let mut loop_count = 0u32;
     loop {

@@ -154,10 +154,7 @@ impl Storage {
 
     /// Internal constructor.  `device_key` is the sole key used for all
     /// encryption (flash state + individual credentials).
-    fn new_empty_with_device_key(
-        dev_mode: bool,
-        device_key: [u8; 32],
-    ) -> Self {
+    fn new_empty_with_device_key(dev_mode: bool, device_key: [u8; 32]) -> Self {
         Self {
             credential_count: 0,
             dev_mode,
@@ -555,10 +552,7 @@ impl Storage {
         best.map(|(_, storage)| storage)
     }
 
-    fn load_from_buffer(
-        buffer: &[u8; FLASH_STATE_SIZE],
-        key: &[u8; 32],
-    ) -> Option<(u32, Self)> {
+    fn load_from_buffer(buffer: &[u8; FLASH_STATE_SIZE], key: &[u8; 32]) -> Option<(u32, Self)> {
         // Validate buffer size before reading
         if buffer.len() < core::mem::size_of::<FlashHeader>() {
             return None;
@@ -804,8 +798,7 @@ mod tests {
         storage.serialize_state([7; CREDENTIAL_NONCE_SIZE], &mut buffer);
 
         let key = device_key().unwrap();
-        let (_counter, loaded) =
-            Storage::load_from_buffer(&buffer, &key).unwrap();
+        let (_counter, loaded) = Storage::load_from_buffer(&buffer, &key).unwrap();
 
         assert_eq!(loaded.sign_count, storage.sign_count);
         assert_eq!(loaded.persist_counter, storage.persist_counter);
@@ -926,8 +919,7 @@ mod tests {
 
         // Load from buffer
         let key = device_key().unwrap();
-        let (counter, loaded) =
-            Storage::load_from_buffer(&buffer, &key).unwrap();
+        let (counter, loaded) = Storage::load_from_buffer(&buffer, &key).unwrap();
 
         // Verify all state preserved
         assert_eq!(counter, storage.persist_counter);
@@ -1005,10 +997,8 @@ mod tests {
 
         // Simulate power cycle - both slots valid, load newest
         let key = device_key().unwrap();
-        let (counter1, _) =
-            Storage::load_from_buffer(&buffer1, &key).unwrap();
-        let (counter2, loaded) =
-            Storage::load_from_buffer(&buffer2, &key).unwrap();
+        let (counter1, _) = Storage::load_from_buffer(&buffer1, &key).unwrap();
+        let (counter2, loaded) = Storage::load_from_buffer(&buffer2, &key).unwrap();
 
         // Verify counter2 is newer
         assert!(counter2 > counter1);

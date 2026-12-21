@@ -8,16 +8,16 @@ use rp235x_hal as hal;
 use crate::ctap::*;
 use crate::ctaphid::{
     CMD_CANCEL, CMD_CBOR, CMD_INIT, CMD_MSG, CMD_PING, CMD_WINK, CtapHidAssembler,
-    ERR_CHANNEL_BUSY, ERR_INVALID_CMD, KEEPALIVE_STATUS_PROCESSING, KEEPALIVE_STATUS_UP_NEEDED,
-    build_error_response, build_init_response, build_keepalive_response, build_response_packets,
-    parse_packet,
+    ERR_CHANNEL_BUSY, ERR_INVALID_CMD, ERR_OTHER, KEEPALIVE_STATUS_PROCESSING,
+    KEEPALIVE_STATUS_UP_NEEDED, build_error_response, build_init_response,
+    build_keepalive_response, build_response_packets, parse_packet,
 };
 use crate::multicore::{
     FLASH_WRITE_BUFFER, FLASH_WRITE_PENDING, FLASH_WRITE_SLOT, MSG_CMD_FLUSH, MSG_CMD_GET_COUNT,
     MSG_CMD_PROCESS_CTAP, MSG_CMD_WRITE_FLASH, MSG_DATA_MASK, MSG_REQ_FLUSH_NEEDED,
     MSG_REQ_USER_PRESENCE, MSG_RESP_COUNT, MSG_RESP_CTAP_READY, MSG_RESP_ERROR,
     MSG_RESP_FLASH_WRITTEN, MSG_RESP_FLUSHED, MSG_RESP_USER_ABSENT, MSG_RESP_USER_PRESENT,
-    MSG_TYPE_MASK, SHARED_STATE,
+    MSG_TYPE_MASK, SHARED_STATE, startup_error,
 };
 use crate::ui::Ui;
 use crate::usb_ctap::UsbCtap;
@@ -327,6 +327,14 @@ impl App {
             }
         }
 
+        // Core 1 failed to start: answer a request it will never process.
+        if startup_error().is_some() && self.ctap_in_flight {
+            self.ctap_in_flight = false;
+            self.next_keepalive = None;
+            let (resp, _) = build_error_response(self.ctap_in_flight_cid, ERR_OTHER);
+            self.enqueue_report(resp);
+        }
+
         // Update credential count from shared state
         let old_count = self.credential_count;
         self.credential_count = SHARED_STATE.get_credential_count();
@@ -603,6 +611,15 @@ impl App {
         let now = self.timer.get_counter();
 
         // --- Display priority ---
+        if let Some(error) = startup_error() {
+            if now >= self.last_display_update + MicrosDurationU64::millis(500) {
+                self.ui
+                    .show_status("rustyRPFkey Stick", error.message(), None);
+                self.last_display_update = now;
+            }
+            self.ui.set_led_error();
+            return;
+        }
         if let Some(deadline) = self.error_deadline {
             if now < deadline {
                 if now >= self.last_display_update + MicrosDurationU64::millis(500) {
@@ -698,6 +715,12 @@ impl App {
     }
 
     fn respond_cbor(&mut self, cid: u32, data: &[u8]) {
+        if startup_error().is_some() {
+            let (resp, _) = build_error_response(cid, ERR_OTHER);
+            self.enqueue_report(resp);
+            return;
+        }
+
         // Send CTAP request to Core 1 for processing
         debug!(
             "Core 0: Sending CTAP request to Core 1 cid={=u32} len={=usize}",

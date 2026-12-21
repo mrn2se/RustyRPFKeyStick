@@ -1984,7 +1984,9 @@ mod tests {
             let device = self.storage.take_key_agreement_private().unwrap();
             self.storage.set_key_agreement_private(device);
             let device = SecretKey::from_bytes(&device.into()).unwrap();
-            let platform = SecretKey::from_bytes(&[0x42; 32].into()).unwrap().public_key();
+            let platform = SecretKey::from_bytes(&[0x42; 32].into())
+                .unwrap()
+                .public_key();
             let shared = diffie_hellman(device.to_nonzero_scalar(), platform.as_affine());
             let mut cose = Vec::new();
             build_cose_key_es256(&mut cose, &VerifyingKey::from(&platform)).unwrap();
@@ -1992,7 +1994,11 @@ mod tests {
         }
 
         /// getPinToken (0x05) with an arbitrary, already encrypted PIN hash.
-        fn get_pin_token_raw(&mut self, cose: &[u8], pin_hash_enc: &[u8]) -> (u8, std::vec::Vec<u8>) {
+        fn get_pin_token_raw(
+            &mut self,
+            cose: &[u8],
+            pin_hash_enc: &[u8],
+        ) -> (u8, std::vec::Vec<u8>) {
             let mut b = Vec::<u8, 256>::new();
             b.push_map_start(4).unwrap();
             b.push_kv(0x01, |b| b.push_tiny(1)).unwrap();

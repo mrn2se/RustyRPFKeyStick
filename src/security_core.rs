@@ -13,7 +13,7 @@ use crate::multicore::{
     MSG_CMD_PING, MSG_CMD_PROCESS_CTAP, MSG_CMD_SET_UP, MSG_CMD_WRITE_FLASH, MSG_DATA_MASK,
     MSG_REQ_FLUSH_NEEDED, MSG_REQ_USER_PRESENCE, MSG_RESP_COUNT, MSG_RESP_CTAP_READY,
     MSG_RESP_ERROR, MSG_RESP_FLASH_WRITTEN, MSG_RESP_FLUSHED, MSG_RESP_PONG, MSG_RESP_UP_SET,
-    MSG_RESP_USER_ABSENT, MSG_RESP_USER_PRESENT, MSG_TYPE_MASK, SHARED_STATE,
+    MSG_RESP_USER_ABSENT, MSG_RESP_USER_PRESENT, MSG_TYPE_MASK, SHARED_STATE, StartupError,
 };
 use crate::rng::RngProvider;
 use crate::storage::Storage;
@@ -109,7 +109,7 @@ impl SecurityCore {
         trng: hal::pac::TRNG,
         resets: &mut hal::pac::RESETS,
         timer: hal::Timer<hal::timer::CopyableTimer0>,
-    ) -> Self {
+    ) -> Result<Self, StartupError> {
         info!("Core 1: Initializing security subsystem");
 
         // Create SIO for FIFO communication
@@ -117,7 +117,7 @@ impl SecurityCore {
         // and FIFO is a shared resource designed for inter-core communication
         let sio = unsafe { hal::sio::Sio::new(hal::pac::Peripherals::steal().SIO) };
 
-        let mut rng = RngProvider::new(trng, resets);
+        let mut rng = RngProvider::new(trng, resets).map_err(|_| StartupError::Rng)?;
 
         // ── Step 1: Commissioning — get or provision the OTP device key ──────
         //
@@ -186,7 +186,7 @@ impl SecurityCore {
             core.sio.fifo.write_blocking(MSG_REQ_FLUSH_NEEDED);
         }
 
-        core
+        Ok(core)
     }
 
     /// Write unsaved storage state to flash through Core 0 and wait for it.
