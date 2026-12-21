@@ -137,11 +137,8 @@ impl SecurityCore {
                 k
             }
             Err(e) => {
-                warn!(
-                    "Core 1: Commissioning failed {:?} — using all-zero fallback key",
-                    e
-                );
-                [0u8; 32] // will cause empty storage, not panic
+                error!("Core 1: Commissioning failed: {:?}", e);
+                return Err(StartupError::DeviceKey);
             }
         };
 

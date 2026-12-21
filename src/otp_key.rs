@@ -55,12 +55,46 @@ pub const KEY_ROW_START: u16 = 0x200;
 /// Number of ECC rows used for the key.  Each row carries 2 bytes → 16 × 2 = 32.
 pub const KEY_ROW_COUNT: usize = 16;
 
+/// First chaff row; row `CHAFF_ROW_START + i` pairs with key row `i`.
+pub const CHAFF_ROW_START: u16 = KEY_ROW_START + 32;
+
+// ─── Key state ───────────────────────────────────────────────────────────────
+
+/// What the OTP key rows contain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyState {
+    /// Nothing written yet.
+    Blank,
+    /// Some rows were never written: power failed during provisioning.
+    Incomplete,
+    Provisioned([u8; 32]),
+}
+
+/// Classify the key rows, using the chaff rows (raw values) to tell a key
+/// row that was never written from one that legitimately holds zero.
+#[cfg_attr(feature = "dev-mode", allow(dead_code))]
+fn key_state(rows: &[u16; KEY_ROW_COUNT], chaff: &[u32; KEY_ROW_COUNT]) -> KeyState {
+    if rows.iter().all(|row| *row == 0) {
+        return KeyState::Blank;
+    }
+    if rows
+        .iter()
+        .zip(chaff)
+        .any(|(row, chaff)| *row == 0 && *chaff == 0)
+    {
+        return KeyState::Incomplete;
+    }
+    let mut key = [0u8; 32];
+    for (bytes, row) in key.chunks_exact_mut(2).zip(rows) {
+        bytes.copy_from_slice(&row.to_le_bytes());
+    }
+    KeyState::Provisioned(key)
+}
+
 // ─── Error type ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, defmt::Format)]
 pub enum OtpError {
-    /// Key rows are already programmed — refusing to overwrite.
-    AlreadyProvisioned,
     /// The RP2350 ROM `otp_access` call returned a non-zero error code.
     WriteFailure,
     /// Read-back after write did not match the written value.
@@ -71,7 +105,7 @@ pub enum OtpError {
 
 #[cfg(all(not(test), not(feature = "dev-mode")))]
 mod imp {
-    use super::{KEY_ROW_COUNT, KEY_ROW_START, OtpError};
+    use super::{CHAFF_ROW_START, KEY_ROW_COUNT, KEY_ROW_START, KeyState, OtpError, key_state};
 
     // ── OTP address map (RP2350 datasheet §13.1) ────────────────────────────
     //
@@ -141,8 +175,9 @@ mod imp {
     fn write_row(row: u16, value: u16) -> Result<(), OtpError> {
         let cmd = row_cmd(row, true, true);
         // IS_ECC: buffer element is 2 bytes, 2-byte-aligned.
-        let mut buf = [value as u8, (value >> 8) as u8];
-        let ret = unsafe { rp235x_hal::rom_data::otp_access(buf.as_mut_ptr(), 2, cmd) };
+        let mut buf: u16 = value;
+        let ret =
+            unsafe { rp235x_hal::rom_data::otp_access(&mut buf as *mut u16 as *mut u8, 2, cmd) };
         if ret == 0 {
             Ok(())
         } else {
@@ -166,52 +201,44 @@ mod imp {
 
     // ── Public surface ──────────────────────────────────────────────────────
 
-    /// Returns `true` if any key row is non-zero (i.e., has been programmed).
-    pub fn is_provisioned() -> bool {
+    /// Read the state of the master key from OTP (ECC guarded reads, §13.1.1).
+    pub fn read_key() -> KeyState {
+        let mut rows = [0u16; KEY_ROW_COUNT];
+        let mut chaff = [0u32; KEY_ROW_COUNT];
         for i in 0..KEY_ROW_COUNT {
-            if read_row(KEY_ROW_START + i as u16) != 0 {
-                return true;
-            }
+            rows[i] = read_row(KEY_ROW_START + i as u16);
+            chaff[i] = read_row_raw(CHAFF_ROW_START + i as u16);
         }
-        false
+        key_state(&rows, &chaff)
     }
 
-    /// Read the 32-byte master key from OTP (ECC guarded reads, §13.1.1).
+    /// Write `key` into the blank OTP key rows, verify, and write anti-PVC
+    /// chaff.  Returns the key that is now stored.
     ///
-    /// Returns `None` if all rows are zero (device not yet provisioned).
-    pub fn read_key() -> Option<[u8; 32]> {
-        let mut key = [0u8; 32];
-        for i in 0..KEY_ROW_COUNT {
-            let val = read_row(KEY_ROW_START + i as u16);
-            let off = i * 2;
-            key[off] = (val & 0xFF) as u8;
-            key[off + 1] = ((val >> 8) & 0xFF) as u8;
-        }
-        if key == [0u8; 32] { None } else { Some(key) }
-    }
-
-    /// Write `key` into OTP rows, verify, and write anti-PVC chaff.
-    ///
-    /// Returns [`OtpError::AlreadyProvisioned`] if any row is already
-    /// non-zero — the function will never silently overwrite existing data.
+    /// Rows that already hold data are never written again.  If an earlier
+    /// provisioning was interrupted, its rows are kept and only the missing
+    /// ones are taken from `key`, so the returned key can differ from it.
     ///
     /// After the ECC key rows are written and verified, the 24-bit bitwise
     /// complement of each row is written to the paired chaff row (row + 32)
     /// to mitigate passive voltage contrast imaging — §13.8.2.
-    pub fn provision_key(key: &[u8; 32]) -> Result<(), OtpError> {
-        if is_provisioned() {
-            return Err(OtpError::AlreadyProvisioned);
-        }
+    pub fn provision_key(key: &[u8; 32]) -> Result<[u8; 32], OtpError> {
         // ── Step 1: Write key data in ECC mode ──────────────────────────
+        let mut expected = [0u8; 32];
         for i in 0..KEY_ROW_COUNT {
-            let off = i * 2;
-            let word = (key[off] as u16) | ((key[off + 1] as u16) << 8);
-            write_row(KEY_ROW_START + i as u16, word)?;
+            let row = KEY_ROW_START + i as u16;
+            let mut word = read_row(row);
+            if word == 0 {
+                word = u16::from_le_bytes([key[i * 2], key[i * 2 + 1]]);
+                write_row(row, word)?;
+            }
+            expected[i * 2..i * 2 + 2].copy_from_slice(&word.to_le_bytes());
         }
         // ── Step 2: Verify via ECC guarded read ─────────────────────────
-        let readback = read_key().ok_or(OtpError::VerifyFailure)?;
-        if readback != *key {
-            return Err(OtpError::VerifyFailure);
+        for i in 0..KEY_ROW_COUNT {
+            if read_row(KEY_ROW_START + i as u16).to_le_bytes() != expected[i * 2..i * 2 + 2] {
+                return Err(OtpError::VerifyFailure);
+            }
         }
         // ── Step 3: Write chaff — 24-bit complement to paired rows ──────
         // Row i and row i+32 share the same OTP bit cells (§13.8.2);
@@ -220,9 +247,9 @@ mod imp {
         for i in 0..KEY_ROW_COUNT {
             let raw = read_row_raw(KEY_ROW_START + i as u16);
             let complement = (!raw) & 0x00FF_FFFF;
-            let _ = write_row_raw(KEY_ROW_START + 32 + i as u16, complement);
+            let _ = write_row_raw(CHAFF_ROW_START + i as u16, complement);
         }
-        Ok(())
+        Ok(expected)
     }
 
     /// Soft-lock OTP page 8 (key + chaff rows) to INACCESSIBLE (§13.5).
@@ -250,16 +277,13 @@ mod imp {
 
 #[cfg(any(test, feature = "dev-mode"))]
 mod imp {
-    use super::OtpError;
+    use super::{KeyState, OtpError};
 
-    pub fn is_provisioned() -> bool {
-        false
+    pub fn read_key() -> KeyState {
+        KeyState::Blank
     }
-    pub fn read_key() -> Option<[u8; 32]> {
-        None
-    }
-    pub fn provision_key(_key: &[u8; 32]) -> Result<(), OtpError> {
-        Ok(()) // no-op — key lives in RAM only
+    pub fn provision_key(key: &[u8; 32]) -> Result<[u8; 32], OtpError> {
+        Ok(*key) // no-op — key lives in RAM only
     }
     pub fn lock_key_page() {
         // no-op in dev-mode / test — no OTP hardware to lock
@@ -269,3 +293,41 @@ mod imp {
 // ─── Re-exports ──────────────────────────────────────────────────────────────
 
 pub use imp::{lock_key_page, provision_key, read_key};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROWS: [u16; KEY_ROW_COUNT] = [0xBEEF; KEY_ROW_COUNT];
+    const CHAFF: [u32; KEY_ROW_COUNT] = [0x00AB_4110; KEY_ROW_COUNT];
+    const BLANK_CHAFF: [u32; KEY_ROW_COUNT] = [0; KEY_ROW_COUNT];
+
+    #[test]
+    fn key_state_detects_interrupted_provisioning() {
+        let blank = [0; KEY_ROW_COUNT];
+        assert!(key_state(&blank, &BLANK_CHAFF) == KeyState::Blank);
+
+        // Power failed after the first 5 rows.
+        let mut partial = blank;
+        partial[..5].copy_from_slice(&ROWS[..5]);
+        assert!(key_state(&partial, &BLANK_CHAFF) == KeyState::Incomplete);
+    }
+
+    #[test]
+    fn key_state_accepts_complete_keys() {
+        let mut key = [0u8; 32];
+        for bytes in key.chunks_exact_mut(2) {
+            bytes.copy_from_slice(&[0xEF, 0xBE]);
+        }
+        assert!(key_state(&ROWS, &CHAFF) == KeyState::Provisioned(key));
+        // Power failed before the chaff was written: the key is complete.
+        assert!(key_state(&ROWS, &BLANK_CHAFF) == KeyState::Provisioned(key));
+
+        // A random key may contain a zero word; its chaff is all ones.
+        let (mut rows, mut chaff) = (ROWS, CHAFF);
+        rows[3] = 0;
+        chaff[3] = 0x00FF_FFFF;
+        key[6..8].fill(0);
+        assert!(key_state(&rows, &chaff) == KeyState::Provisioned(key));
+    }
+}

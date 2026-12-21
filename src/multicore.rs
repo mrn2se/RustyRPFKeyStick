@@ -161,6 +161,7 @@ pub static SHARED_STATE: SharedState = SharedState::new();
 #[repr(u8)]
 pub enum StartupError {
     Rng = 1,
+    DeviceKey = 2,
 }
 
 impl StartupError {
@@ -168,6 +169,7 @@ impl StartupError {
     pub fn message(self) -> &'static str {
         match self {
             StartupError::Rng => "RNG failure",
+            StartupError::DeviceKey => "OTP key failure",
         }
     }
 }
@@ -183,6 +185,7 @@ pub fn set_startup_error(error: StartupError) {
 pub fn startup_error() -> Option<StartupError> {
     match STARTUP_ERROR.load(Ordering::Acquire) {
         1 => Some(StartupError::Rng),
+        2 => Some(StartupError::DeviceKey),
         _ => None,
     }
 }

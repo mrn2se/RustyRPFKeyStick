@@ -31,7 +31,7 @@ use defmt::{info, warn};
 use crate::rng::RngProvider;
 
 #[cfg(not(feature = "dev-mode"))]
-use crate::otp_key;
+use crate::otp_key::{self, KeyState};
 
 /// Device commissioning state.
 pub struct Commissioning {
@@ -65,7 +65,7 @@ impl Commissioning {
     ///
     /// | Mode        | Behaviour |
     /// |-------------|-----------|
-    /// | Production  | If OTP rows are non-zero: read and return. Otherwise generate a fresh CSPRNG key, burn it to OTP, verify write, and return. |
+    /// | Production  | If the OTP key is complete: read and return. Otherwise fill the blank rows from the CSPRNG, verify, and return. |
     /// | Dev mode    | Generate a fresh random key in RAM every boot; OTP is never touched. |
     pub fn get_or_provision_device_key(
         &mut self,
@@ -83,27 +83,28 @@ impl Commissioning {
 
         #[cfg(not(feature = "dev-mode"))]
         {
-            // ── Already provisioned ────────────────────────────────────────
-            if let Some(key) = otp_key::read_key() {
-                info!("Commissioning: OTP master key loaded");
-                otp_key::lock_key_page();
-                self.initialized = true;
-                return Ok(key);
+            match otp_key::read_key() {
+                KeyState::Provisioned(key) => {
+                    info!("Commissioning: OTP master key loaded");
+                    otp_key::lock_key_page();
+                    self.initialized = true;
+                    return Ok(key);
+                }
+                KeyState::Blank => {
+                    info!("Commissioning: first boot — provisioning master key to OTP");
+                }
+                KeyState::Incomplete => {
+                    warn!("Commissioning: OTP master key incomplete — writing the missing rows");
+                }
             }
 
-            // ── First boot: generate and burn the key ─────────────────────
-            info!("Commissioning: first boot — provisioning master key to OTP");
-            let mut key = [0u8; 32];
-            rng.fill(&mut key)
+            let mut fresh = [0u8; 32];
+            rng.fill(&mut fresh)
                 .map_err(|_| CommissioningError::RngFailure)?;
 
-            otp_key::provision_key(&key).map_err(|e| {
+            let key = otp_key::provision_key(&fresh).map_err(|e| {
                 warn!("Commissioning: OTP provision failed: {:?}", e);
                 match e {
-                    otp_key::OtpError::AlreadyProvisioned => {
-                        // Concurrent / race condition — read back whatever is there
-                        CommissioningError::AlreadyProvisioned
-                    }
                     otp_key::OtpError::WriteFailure => CommissioningError::OtpWriteFailure,
                     otp_key::OtpError::VerifyFailure => CommissioningError::OtpVerifyFailure,
                 }
@@ -121,8 +122,6 @@ impl Commissioning {
 pub enum CommissioningError {
     /// CSPRNG failed to produce random bytes.
     RngFailure,
-    /// OTP rows are already programmed (unexpected on first-boot path).
-    AlreadyProvisioned,
     /// `otp_access` ROM call returned a non-zero error code.
     OtpWriteFailure,
     /// Read-back after OTP write did not match the written value.
