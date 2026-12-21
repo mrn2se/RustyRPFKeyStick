@@ -53,7 +53,7 @@ Options can be combined, e.g. `BUTTON_GPIO=5 BUTTON_ACTIVE=low ./flash_usb.sh --
 
 | Option | Effect |
 |--------|--------|
-| *(none)* | Standard build.  On first start it writes a random storage key permanently into the RP2350's OTP memory (rows 0x200–0x20F); see [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md) for locking it.  Only this build is a candidate for a production image. |
+| *(none)* | Standard build.  On first start it writes a random storage key permanently into the RP2350's OTP memory (rows 0x200–0x20F, and its complement in 0x220–0x22F); see [docs/SECURE_BOOT.md](./docs/SECURE_BOOT.md) for locking it.  Only this build is a candidate for a production image. |
 | `--features dev-mode` | Never touches OTP; storage is RAM-only, so credentials are lost at power-off. |
 | `--features automatic_user_approval` | Approves every request without a button press after 1 s.  For automated tests only. |
 | `BUTTON_*=…` | Button wiring, see below. |
@@ -174,6 +174,17 @@ Critical security issues that must be fixed:
 3. Secure boot disabled
 
 **Use for development and testing only.**
+
+### Boards used with earlier firmware
+
+Earlier versions had two flaws that updating the firmware does not repair for
+data that already exists:
+
+- **Credentials:** private keys were derived from the chip ID, which is not
+  secret.  They keep working; register the key again at each site to replace them.
+- **OTP storage key:** if the random number generator timed out on the first boot,
+  a predictable key was written to OTP.  This cannot be changed on that chip.  Use
+  a new board for anything that matters.
 
 ## 🤝 Contributing
 

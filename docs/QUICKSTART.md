@@ -114,7 +114,8 @@ list of options is in the [README](../README.md#button-wiring).
 
 **About OTP:** the RP2350 has one-time-programmable (OTP) memory.  On the
 first start a normal build stores its encryption key there; that cannot be
-undone.  It uses 16 of the chip's OTP rows and locks nothing: you can still
+undone.  It uses 32 of the chip's OTP rows (0x200–0x20F for the key and
+0x220–0x22F for its complement) and locks nothing: you can still
 flash any other firmware onto the board afterwards.  This guide does **not**
 lock the key away; anyone with the board and picotool can read it.
 Protecting the key is part of [SECURE_BOOT.md](./SECURE_BOOT.md).
