@@ -32,8 +32,6 @@ use crate::rng::RngProvider;
 
 #[cfg(not(feature = "dev-mode"))]
 use crate::otp_key;
-use rp235x_hal::rom_data::sys_info_api;
-use sha2::{Digest, Sha256};
 
 /// Device commissioning state.
 pub struct Commissioning {
@@ -116,47 +114,6 @@ impl Commissioning {
             self.initialized = true;
             Ok(key)
         }
-    }
-
-    /// Return the 32-byte credential derivation key for this device.
-    ///
-    /// This key is mixed into every FIDO2 credential private-key derivation
-    /// (`derive_private_key` in `ctap.rs`) so that credential keys are bound
-    /// to this physical device and cannot be reconstructed on a different unit.
-    ///
-    /// Unlike the OTP storage key, this key is derived deterministically from
-    /// the RP2350 silicon identifiers (`package_sel`, `device_id`, `wafer_id`)
-    /// with a fixed domain label.  It therefore survives firmware updates and
-    /// power cycles without consuming extra OTP rows.
-    ///
-    /// | Mode        | Behaviour |
-    /// |-------------|-----------|
-    /// | Production  | SHA-256("fido2_credential_key_v1" ‖ package_sel ‖ device_id ‖ wafer_id) |
-    /// | Dev mode    | Fixed constant `[0xCDu8; 32]` — never used with real credentials. |
-    pub fn get_credential_derivation_key(&self) -> [u8; 32] {
-        if let Ok(Some(info)) = sys_info_api::chip_info() {
-            let mut bytes = [0u8; 12];
-            bytes[..4].copy_from_slice(&info.package_sel.to_le_bytes());
-            bytes[4..8].copy_from_slice(&info.device_id.to_le_bytes());
-            bytes[8..12].copy_from_slice(&info.wafer_id.to_le_bytes());
-
-            let mut hasher = Sha256::new();
-            // Domain separator distinguishes this key from all other
-            // chip-info-derived values (e.g. storage.rs device_key()).
-            hasher.update(b"fido2_credential_key_v1");
-            hasher.update(&bytes);
-            let result = hasher.finalize();
-
-            let mut out = [0u8; 32];
-            out.copy_from_slice(&result);
-            return out;
-        }
-
-        // Fallback: chip_info unavailable — return all-zeros.  Callers
-        // log a warning; credential derivation still works but loses the
-        // hardware binding guarantee.
-        warn!("Commissioning: chip_info unavailable — credential key falls back to zeros");
-        [0u8; 32]
     }
 }
 

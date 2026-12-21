@@ -123,7 +123,7 @@ flowchart TD
     I -- No --> K{Storage\nfull?}
     K -- Yes --> L[Return CTAP2_ERR_KEY_STORE_FULL]
     K -- No --> M[Generate keypair\nECDSA P-256 or Ed25519]
-    M --> N[Generate credential ID\n= encrypt private key with\ndevice AES-256-GCM key]
+    M --> N[Generate random private key,\nstore it AES-256-GCM encrypted]
     N --> O[Build authenticatorData\nRPIDHash + flags + counter +\nattStmt + AAGUID + credId + pubKey]
     O --> P[Sign authenticatorData\nwith new private key]
     P --> Q[Store credential in storage]

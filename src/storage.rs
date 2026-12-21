@@ -30,8 +30,6 @@ type Instant = TimerInstantU64<1_000_000>;
 use crate::rng::RngProvider;
 #[cfg(not(test))]
 use rp235x_hal::rom_data;
-#[cfg(not(test))]
-use rp235x_hal::rom_data::sys_info_api;
 
 const MAX_CREDENTIALS: usize = 16;
 const CREDENTIAL_PLAINTEXT_SIZE: usize = 104;
@@ -96,13 +94,6 @@ pub struct Storage {
     /// `Commissioning`); in dev-mode it is an ephemeral RAM key.  It is never
     /// written to flash — it IS the key that protects the flash.
     device_key: [u8; 32],
-    /// Dedicated key for FIDO2 credential private-key derivation (`derive_private_key`).
-    /// Separate from `device_key` to enforce key-separation between flash encryption
-    /// and credential key material.  Sourced from
-    /// `Commissioning::get_credential_derivation_key()` and stored here for
-    /// convenience (Storage is already passed to every CTAP operation).
-    /// Never persisted to flash.
-    credential_key: [u8; 32],
     credentials: Vec<CredentialSlot, MAX_CREDENTIALS>,
     sign_count: u32,
     pin_hash: Option<[u8; 16]>,
@@ -130,12 +121,6 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// Development mode: store key material in RAM (not persistent).
-    #[allow(dead_code)]
-    pub fn new_dev() -> Self {
-        Self::new_empty(true, [0x42; 32])
-    }
-
     /// Create a storage instance using an explicitly-provided OTP device key.
     ///
     /// This is the primary constructor in production.  `dev_key` is the 32-byte
@@ -147,12 +132,11 @@ impl Storage {
     ///   found writes a fresh state to flash.
     pub fn new_flash_with_device_key(
         dev_key: [u8; 32],
-        credential_key: [u8; 32],
         is_dev_mode: bool,
         _rng: &mut RngProvider,
     ) -> (Self, bool) {
         if !is_dev_mode {
-            if let Some(storage) = Self::load_from_flash_with_key(&dev_key, credential_key) {
+            if let Some(storage) = Self::load_from_flash_with_key(&dev_key) {
                 return (storage, true);
             }
         }
@@ -160,30 +144,9 @@ impl Storage {
         // Mark dirty so the inter-core flush mechanism writes flash via Core 0.
         // Do NOT call persist() here — this runs on Core 1 where direct flash
         // writes would disable XIP while Core 0 is executing from flash.
-        let mut storage = Self::new_empty_with_device_key(is_dev_mode, dev_key, credential_key);
+        let mut storage = Self::new_empty_with_device_key(is_dev_mode, dev_key);
         storage.dirty = true;
         (storage, false)
-    }
-
-    pub fn new_flash_with_status(rng: &mut RngProvider) -> (Self, bool) {
-        if let Some(storage) = Self::load_from_flash() {
-            return (storage, true);
-        }
-
-        let mut key = [0u8; 32];
-        let _ = rng.fill(&mut key);
-        if device_key().is_none() {
-            return (Self::new_empty(true, key), false);
-        }
-        let storage = Self::new_empty(false, key);
-        let mut storage = storage;
-        let _ = storage.persist();
-        (storage, false)
-    }
-
-    #[allow(dead_code)]
-    pub fn new_flash(rng: &mut RngProvider) -> Self {
-        Self::new_flash_with_status(rng).0
     }
 
     /// Internal constructor.  `device_key` is the sole key used for all
@@ -191,13 +154,11 @@ impl Storage {
     fn new_empty_with_device_key(
         dev_mode: bool,
         device_key: [u8; 32],
-        credential_key: [u8; 32],
     ) -> Self {
         Self {
             credential_count: 0,
             dev_mode,
             device_key,
-            credential_key,
             credentials: Vec::new(),
             sign_count: 0,
             pin_hash: None,
@@ -213,30 +174,10 @@ impl Storage {
         }
     }
 
-    pub(crate) fn new_empty(dev_mode: bool, key: [u8; 32]) -> Self {
-        Self {
-            credential_count: 0,
-            dev_mode,
-            // Use the OTP-derived device key when available; fall back to the
-            // supplied key so that unit tests continue to work unchanged.
-            device_key: device_key().unwrap_or(key),
-            // Credential derivation key: use the same chip-info helper as
-            // Commissioning::get_credential_derivation_key() but called here
-            // so unit-test builds (where device_key() is a stub) still work.
-            credential_key: credential_derivation_key(),
-            credentials: Vec::new(),
-            sign_count: 0,
-            pin_hash: None,
-            pin_retries: 8,
-            pin_token: [0u8; 32],
-            pin_token_valid: false,
-            token_issued_at: None,
-            token_permissions: 0,
-            token_permissions_rp_id: None,
-            ka_privkey: None,
-            dirty: false,
-            persist_counter: 0,
-        }
+    /// Empty storage with the fixed test key.
+    #[cfg(test)]
+    pub(crate) fn new_empty(dev_mode: bool, _key: [u8; 32]) -> Self {
+        Self::new_empty_with_device_key(dev_mode, device_key().unwrap())
     }
 
     pub fn credential_count(&self) -> u8 {
@@ -357,15 +298,6 @@ impl Storage {
     #[allow(dead_code)]
     pub fn dev_mode(&self) -> bool {
         self.dev_mode
-    }
-
-    /// Returns the credential derivation key for this device.
-    ///
-    /// This key is mixed into `derive_private_key` (in `ctap.rs`) and is kept
-    /// separate from `device_key` to enforce key-separation between the flash
-    /// encryption path and the FIDO2 credential key-derivation path.
-    pub fn credential_key(&self) -> &[u8; 32] {
-        &self.credential_key
     }
 
     pub fn store_credential(
@@ -520,28 +452,6 @@ impl Storage {
         self.dirty = false;
     }
 
-    fn persist(&mut self) -> Result<(), StorageError> {
-        if self.dev_mode {
-            return Ok(());
-        }
-
-        // In production the device_key comes from OTP.  Refuse to persist if
-        // the key appears unset (all-zero) to avoid silently using a null key.
-        if self.device_key == [0u8; 32] {
-            return Err(StorageError::FlashFailure);
-        }
-
-        if FLASH_STATE_SIZE > FLASH_STORAGE_SIZE {
-            return Err(StorageError::InvalidSize);
-        }
-
-        self.persist_counter = self.persist_counter.wrapping_add(1);
-        let mut buffer = [0u8; FLASH_STATE_SIZE];
-        self.serialize_state(&mut buffer);
-        let slot = (self.persist_counter as usize) % FLASH_SLOT_COUNT;
-        flash_write_slot(slot, &buffer)
-    }
-
     fn serialize_state(&self, out: &mut [u8; FLASH_STATE_SIZE]) {
         let empty = empty_slot();
         let mut credentials = [empty; MAX_CREDENTIALS];
@@ -609,12 +519,12 @@ impl Storage {
 
     /// Load flash state using an explicitly-provided outer key.
     /// Scans all slots and returns the Storage with the highest persist counter.
-    fn load_from_flash_with_key(key: &[u8; 32], credential_key: [u8; 32]) -> Option<Self> {
+    fn load_from_flash_with_key(key: &[u8; 32]) -> Option<Self> {
         let mut best: Option<(u32, Self)> = None;
         for slot in 0..FLASH_SLOT_COUNT {
             let mut buffer = [0u8; FLASH_STATE_SIZE];
             flash_read_slot(slot, &mut buffer);
-            if let Some((counter, storage)) = Self::load_from_buffer(&buffer, key, credential_key) {
+            if let Some((counter, storage)) = Self::load_from_buffer(&buffer, key) {
                 match best {
                     Some((best_counter, _)) if best_counter >= counter => {}
                     _ => best = Some((counter, storage)),
@@ -624,15 +534,9 @@ impl Storage {
         best.map(|(_, storage)| storage)
     }
 
-    fn load_from_flash() -> Option<Self> {
-        let key = device_key()?;
-        Self::load_from_flash_with_key(&key, credential_derivation_key())
-    }
-
     fn load_from_buffer(
         buffer: &[u8; FLASH_STATE_SIZE],
         key: &[u8; 32],
-        credential_key: [u8; 32],
     ) -> Option<(u32, Self)> {
         // Validate buffer size before reading
         if buffer.len() < core::mem::size_of::<FlashHeader>() {
@@ -696,7 +600,6 @@ impl Storage {
             credential_count: plaintext.credential_count,
             dev_mode: false,
             device_key: *key,
-            credential_key,
             credentials,
             sign_count: plaintext.sign_count,
             pin_hash: if plaintext.pin_present == 1 {
@@ -843,55 +746,10 @@ pub fn flash_write_slot_from_core0(
     Ok(())
 }
 
-#[cfg(not(test))]
-#[inline]
-fn device_key() -> Option<[u8; 32]> {
-    let info = sys_info_api::chip_info().ok()??;
-    let mut bytes = [0u8; 12];
-    bytes[..4].copy_from_slice(&info.package_sel.to_le_bytes());
-    bytes[4..8].copy_from_slice(&info.device_id.to_le_bytes());
-    bytes[8..12].copy_from_slice(&info.wafer_id.to_le_bytes());
-    let mut hasher = Sha256::new();
-    hasher.update(&bytes);
-    let result = hasher.finalize();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&result);
-    Some(out)
-}
-
 #[cfg(test)]
 #[inline]
 fn device_key() -> Option<[u8; 32]> {
     Some([0x5A; 32])
-}
-
-/// Credential derivation key: same chip-info source as
-/// `Commissioning::get_credential_derivation_key()` but available as a
-/// free function so `new_empty` (used from unit tests) can populate the
-/// field without holding a `Commissioning` reference.
-#[cfg(not(test))]
-#[inline]
-fn credential_derivation_key() -> [u8; 32] {
-    if let Ok(Some(info)) = sys_info_api::chip_info() {
-        let mut bytes = [0u8; 12];
-        bytes[..4].copy_from_slice(&info.package_sel.to_le_bytes());
-        bytes[4..8].copy_from_slice(&info.device_id.to_le_bytes());
-        bytes[8..12].copy_from_slice(&info.wafer_id.to_le_bytes());
-        let mut hasher = Sha256::new();
-        hasher.update(b"fido2_credential_key_v1");
-        hasher.update(&bytes);
-        let result = hasher.finalize();
-        let mut out = [0u8; 32];
-        out.copy_from_slice(&result);
-        return out;
-    }
-    [0u8; 32]
-}
-
-#[cfg(test)]
-#[inline]
-fn credential_derivation_key() -> [u8; 32] {
-    [0xCDu8; 32]
 }
 
 #[inline]
@@ -934,7 +792,7 @@ mod tests {
 
         let key = device_key().unwrap();
         let (_counter, loaded) =
-            Storage::load_from_buffer(&buffer, &key, credential_derivation_key()).unwrap();
+            Storage::load_from_buffer(&buffer, &key).unwrap();
 
         assert_eq!(loaded.sign_count, storage.sign_count);
         assert_eq!(loaded.persist_counter, storage.persist_counter);
@@ -949,7 +807,7 @@ mod tests {
         let mut buffer = [0u8; FLASH_STATE_SIZE];
         buffer[0..4].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
         let key = device_key().unwrap();
-        assert!(Storage::load_from_buffer(&buffer, &key, credential_derivation_key()).is_none());
+        assert!(Storage::load_from_buffer(&buffer, &key).is_none());
     }
 
     #[test]
@@ -1056,7 +914,7 @@ mod tests {
         // Load from buffer
         let key = device_key().unwrap();
         let (counter, loaded) =
-            Storage::load_from_buffer(&buffer, &key, credential_derivation_key()).unwrap();
+            Storage::load_from_buffer(&buffer, &key).unwrap();
 
         // Verify all state preserved
         assert_eq!(counter, storage.persist_counter);
@@ -1135,9 +993,9 @@ mod tests {
         // Simulate power cycle - both slots valid, load newest
         let key = device_key().unwrap();
         let (counter1, _) =
-            Storage::load_from_buffer(&buffer1, &key, credential_derivation_key()).unwrap();
+            Storage::load_from_buffer(&buffer1, &key).unwrap();
         let (counter2, loaded) =
-            Storage::load_from_buffer(&buffer2, &key, credential_derivation_key()).unwrap();
+            Storage::load_from_buffer(&buffer2, &key).unwrap();
 
         // Verify counter2 is newer
         assert!(counter2 > counter1);
@@ -1293,7 +1151,7 @@ mod tests {
 
         // Try to load with different key - should fail authentication
         let wrong_key = [0x22; 32];
-        let result = Storage::load_from_buffer(&buffer, &wrong_key, credential_derivation_key());
+        let result = Storage::load_from_buffer(&buffer, &wrong_key);
         assert!(result.is_none()); // GCM authentication should fail
     }
 

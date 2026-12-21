@@ -80,6 +80,7 @@ pub const CTAP2_ERR_PIN_POLICY_VIOLATION: u8 = 0x37;
 pub const CTAP2_ERR_USER_ACTION_TIMEOUT: u8 = 0x2F;
 pub const CTAP2_ERR_NOT_ALLOWED: u8 = 0x30;
 pub const CTAP2_ERR_KEEPALIVE_CANCEL: u8 = 0x2D;
+pub const CTAP2_ERR_OTHER: u8 = 0x7F;
 #[allow(dead_code)]
 pub const CTAP2_ERR_PUAT_REQUIRED: u8 = CTAP2_ERR_PIN_REQUIRED;
 
@@ -341,7 +342,7 @@ impl Ctap {
             request.user_id.as_slice(),
             request.algorithm,
         );
-        let private_key = self.derive_private_key(&cred_id, request.algorithm, storage);
+        let private_key = generate_private_key(request.algorithm, rng)?;
         let key_material = match request.algorithm {
             SupportedAlg::Es256 => {
                 let signing_key = SigningKey::from_bytes(&private_key.into())
@@ -466,7 +467,7 @@ impl Ctap {
             CredentialRecord::from_slice(stored.as_slice()).ok_or(CTAP2_ERR_INVALID_CBOR)?;
         let algorithm =
             SupportedAlg::from_cose_id(record.algorithm).ok_or(CTAP2_ERR_INVALID_CBOR)?;
-        let private_key = self.derive_private_key(cred_id, algorithm, storage);
+        let private_key = record.private_key;
 
         let mut auth_data = Vec::<u8, 256>::new();
         let sign_count = storage.next_sign_count();
@@ -546,10 +547,8 @@ impl Ctap {
             CredentialRecord::from_slice(stored.as_slice()).ok_or(CTAP2_ERR_INVALID_CBOR)?;
         let algorithm =
             SupportedAlg::from_cose_id(record.algorithm).ok_or(CTAP2_ERR_INVALID_CBOR)?;
-        let private_key = self.derive_private_key(next_id.as_slice(), algorithm, storage);
+        let private_key = record.private_key;
         let rp_id_hash = record.rp_id_hash;
-        let algorithm =
-            SupportedAlg::from_cose_id(record.algorithm).ok_or(CTAP2_ERR_INVALID_CBOR)?;
 
         let mut auth_data = Vec::<u8, 256>::new();
         let sign_count = storage.next_sign_count();
@@ -912,28 +911,6 @@ impl Ctap {
         let mut cred_id = Vec::new();
         let _ = cred_id.extend_from_slice(&result);
         cred_id
-    }
-
-    fn derive_private_key(
-        &self,
-        cred_id: &[u8],
-        algorithm: SupportedAlg,
-        storage: &Storage,
-    ) -> [u8; 32] {
-        // Include the OTP-backed device key so that the derived private key is
-        // bound to this specific physical device. A credential ID alone is
-        // deterministic across any device; mixing in device_key ensures that
-        // credentials cannot be replayed on a cloned or re-flashed unit.
-        let mut hasher = Sha256::new();
-        hasher.update(b"private_key_seed");
-        hasher.update(storage.credential_key());
-        hasher.update(cred_id);
-        hasher.update(algorithm.cose_alg_id().to_be_bytes());
-        let result = hasher.finalize();
-
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&result);
-        key
     }
 
     fn build_authenticator_data(
@@ -1536,6 +1513,25 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     hash
 }
 
+/// Generate a random private key for a new credential.
+///
+/// The key exists only inside the encrypted credential record.  It must not
+/// be derived from the credential ID and chip identifiers: relying parties
+/// know the former and anyone holding the device can read the latter.
+fn generate_private_key(algorithm: SupportedAlg, rng: &mut RngProvider) -> Result<[u8; 32], u8> {
+    match algorithm {
+        // Rejection-samples a valid P-256 scalar.
+        SupportedAlg::Es256 => SecretKey::try_generate_from_rng(rng)
+            .map(|key| key.to_bytes().into())
+            .map_err(|_| CTAP2_ERR_OTHER),
+        SupportedAlg::Ed25519 => {
+            let mut key = [0u8; 32];
+            rng.fill(&mut key).map_err(|_| CTAP2_ERR_OTHER)?;
+            Ok(key)
+        }
+    }
+}
+
 fn verify_pin_auth(
     storage: &Storage,
     client_data_hash: &[u8; 32],
@@ -1944,6 +1940,7 @@ impl GetInfoResponse {
 mod tests {
     use super::*;
 
+    const HASH: [u8; 32] = [0x11; 32];
     const PIN: &[u8] = b"1234";
 
     struct Device {
@@ -2012,6 +2009,101 @@ mod tests {
             aes256_cbc_encrypt(&shared, &mut enc).unwrap();
             self.get_pin_token_raw(&cose, &enc).0
         }
+    }
+
+    /// authData from a makeCredential / getAssertion response.
+    fn auth_data(response: &[u8]) -> std::vec::Vec<u8> {
+        map_bytes(response, 0x02)
+    }
+
+    fn map_bytes(response: &[u8], wanted: u64) -> std::vec::Vec<u8> {
+        let mut dec = Decoder::new(response);
+        for _ in 0..dec.map().unwrap().unwrap() {
+            if dec.u64().unwrap() == wanted {
+                return dec.bytes().unwrap().to_vec();
+            }
+            dec.skip().unwrap();
+        }
+        panic!("key {wanted} missing");
+    }
+
+    /// Request bodies.  `extra` is appended to the map (`extra_len` entries).
+    fn make_credential_body(rp: &str, alg: i32, extra_len: u8, extra: &[u8]) -> Vec<u8, 1024> {
+        let mut b = Vec::new();
+        b.push_map_start(4 + extra_len).unwrap();
+        b.push_kv(0x01, |b| b.push_bytes(&HASH)).unwrap();
+        b.push_kv(0x02, |b| {
+            b.push_map_start(1)?;
+            b.push_kv_text("id", |b| b.push_text(rp))
+        })
+        .unwrap();
+        b.push_kv(0x03, |b| {
+            b.push_map_start(1)?;
+            b.push_kv_text("id", |b| b.push_bytes(b"user"))
+        })
+        .unwrap();
+        b.push_kv(0x04, |b| {
+            b.push_array(&[alg], |b, alg| {
+                b.push_map_start(2)?;
+                b.push_kv_text("alg", |b| b.push_i32(*alg))?;
+                b.push_kv_text("type", |b| b.push_text("public-key"))
+            })
+        })
+        .unwrap();
+        b.push_raw(extra).unwrap();
+        b
+    }
+
+    fn get_assertion_body(rp: &str, ids: &[&[u8]], extra_len: u8, extra: &[u8]) -> Vec<u8, 1024> {
+        let mut b = Vec::new();
+        b.push_map_start(3 + extra_len).unwrap();
+        b.push_kv(0x01, |b| b.push_text(rp)).unwrap();
+        b.push_kv(0x02, |b| b.push_bytes(&HASH)).unwrap();
+        b.push_kv(0x03, |b| {
+            b.push_array(ids, |b, id| {
+                b.push_map_start(2)?;
+                b.push_kv_text("id", |b| b.push_bytes(id))?;
+                b.push_kv_text("type", |b| b.push_text("public-key"))
+            })
+        })
+        .unwrap();
+        b.push_raw(extra).unwrap();
+        b
+    }
+
+    /// (credential ID, COSE public key) from attested authData.
+    fn attested_credential(auth_data: &[u8]) -> (std::vec::Vec<u8>, std::vec::Vec<u8>) {
+        let id_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
+        let (id, key) = auth_data[55..].split_at(id_len);
+        (id.to_vec(), key.to_vec())
+    }
+
+    #[test]
+    fn credential_keys_are_random_and_assertions_verify() {
+        use p256::ecdsa::signature::Verifier;
+
+        let register = |dev: &mut Device| {
+            let body = make_credential_body("example.com", -7, 0, &[]);
+            let (status, r) = dev.send(0x01, &body, true);
+            assert_eq!(status, CTAP2_OK);
+            attested_credential(&auth_data(&r))
+        };
+        let mut dev = Device::new();
+        let (id_a, key_a) = register(&mut dev);
+        let (id_b, key_b) = register(&mut dev);
+        // Same request, same device: only the RNG differs.
+        assert_eq!(id_a, id_b);
+        assert_ne!(key_a, key_b);
+
+        let body = get_assertion_body("example.com", &[&id_b], 0, &[]);
+        let (status, r) = dev.send(0x02, &body, true);
+        assert_eq!(status, CTAP2_OK);
+        let mut signed = auth_data(&r);
+        signed.extend_from_slice(&HASH);
+        let public = parse_cose_key(&mut Decoder::new(&key_b)).unwrap();
+        VerifyingKey::from(&public)
+            .verify(&signed, &Signature::from_der(&map_bytes(&r, 0x03)).unwrap())
+            .unwrap();
     }
 
     #[test]

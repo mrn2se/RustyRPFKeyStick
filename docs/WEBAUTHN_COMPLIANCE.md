@@ -204,12 +204,10 @@ Reference: WebAuthn Level 3 §6.2 "Authenticator Taxonomy"
 - ✅ Server-side credentials: Fully supported (credential ID = encrypted metadata)
 - ❌ Client-side discoverable credentials: Not implemented
 
-**Current Model (src/ctap.rs:373-383):**
+**Current Model (src/ctap.rs):**
 ```rust
-// Private keys derived from credential ID + master key
-fn derive_private_key(master_key: &[u8], cred_id: &[u8]) -> p256::SecretKey {
-    // Deterministic derivation using SHA-256
-}
+// Random private key per credential, kept in the encrypted credential record
+fn generate_private_key(algorithm: SupportedAlg, rng: &mut RngProvider) -> Result<[u8; 32], u8>
 ```
 
 **Issue:** No support for resident keys (discoverable credentials)
@@ -491,7 +489,7 @@ Reference: WebAuthn Level 3 §13 "Security Considerations"
 
 | Requirement | Status | Notes |
 |-------------|--------|-------|
-| §13.3: Protect private keys | ⚠️ Partial | Deterministic derivation from master key |
+| §13.3: Protect private keys | ✅ Implemented | Random per credential, stored AES-256-GCM encrypted |
 | §13.3: Unique AAGUID | ❌ Missing | All zeros currently |
 | §13.3: Attestation certificate hierarchy | ❌ Missing | No attestation implemented |
 | §13.3.1: Attestation key protection | ❌ Missing | No attestation keys |
@@ -502,14 +500,7 @@ Reference: WebAuthn Level 3 §13 "Security Considerations"
 
 **Critical Security Issues:**
 
-1. **Deterministic Key Derivation (src/ctap.rs:373-383):**
-   ```rust
-   // Master key compromise = all credentials compromised
-   fn derive_private_key(master_key: &[u8], cred_id: &[u8]) -> SecretKey
-   ```
-   - *Risk:* Single point of failure
-   - *Spec Context:* §13.3 "Authenticators SHOULD protect private keys"
-   - *Mitigation:* Consider per-credential randomness or sealed storage
+1. ~~Deterministic Key Derivation~~ - **Resolved:** private keys are random per credential and stored encrypted.
 
 2. **Secure Boot Disabled:**
    - *Spec Requirement:* §13.3 "Authenticators SHOULD verify firmware integrity"

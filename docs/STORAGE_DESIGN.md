@@ -133,9 +133,8 @@ struct FlashPlaintext {
 
 > **Note (flash version 3):** The `encryption_key` field that existed in earlier
 > versions has been removed.  The OTP-backed `device_key` is the sole key used for
-> *both* outer flash-state encryption and per-credential encryption.  Key separation
-> between flash encryption and credential key derivation is achieved via
-> `credential_key` (a separate key held in RAM, never persisted).
+> *both* outer flash-state encryption and per-credential encryption.  Credential
+> private keys are random and exist only inside the encrypted credential records.
 
 ### Credential Storage
 Each credential is individually encrypted:

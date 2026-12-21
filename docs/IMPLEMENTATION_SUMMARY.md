@@ -86,7 +86,7 @@ This implementation provides a functional FIDO2/CTAP2 authenticator on the RP235
 
 1. **Encryption**: AES-256-GCM for credential storage and flash state
 2. **OTP Master Key**: 32-byte outer key stored in one-time-programmable memory (rows 0x200–0x20F, ECC mode); hardware-protected after `DEBUG_DISABLE` OTP bit is set
-3. **Key Derivation**: SHA-256 based key generation
+3. **Key Generation**: Random private key per credential (TRNG-seeded CSPRNG)
 4. **Signing**: ECDSA P-256 (ES256) and Ed25519 signatures
 5. **User Presence**: Physical button confirmation required
 6. **JTAG/SWD Lockdown**: `scripts/provision_otp.sh --disable-debug` burns `DEBUG_DISABLE` (CRIT0 bit 2); permanently prevents debugger read-out of OTP key
@@ -98,7 +98,7 @@ This implementation provides a functional FIDO2/CTAP2 authenticator on the RP235
 2. **Attestation**: `fmt="none"`; no packed attestation key/cert chain.
 3. **PIN/UV**: Only protocol 1; pinToken rotates and expires after 10 minutes, and the UV flag is set when PIN verification succeeds. changePIN and getPinUvAuthTokenUsingPinWithPermissions are implemented with permission scoping. Remaining: protocol 2, alwaysUv, and built-in UV capability advertisement.
 4. **Resident keys & extensions**: No discoverable credentials; extensions (credProtect/hmac-secret) ignored; ED/BE/BS flags never set.
-5. **Key Derivation**: Credential private keys are deterministically derived from credential IDs (master-key compromise risk).
+5. **Key Storage**: Credential private keys are only as safe as the OTP storage key; it can be read until the lockdown in SECURE_BOOT.md is done.
 6. **Secure Boot**: Disabled; commissioning/OTP flow is not enforced.
 7. **CBOR**: Manual, minimal encoding; pubKeyCredParams/options not fully parsed or validated.
 8. **USB/CTAPHID**: CTAPHID_MSG (U2F) and CTAPHID_CANCEL/LOCK not supported.

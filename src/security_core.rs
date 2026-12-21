@@ -143,12 +143,11 @@ impl SecurityCore {
                 [0u8; 32] // will cause empty storage, not panic
             }
         };
-        let credential_key = commissioning.get_credential_derivation_key();
 
         // ── Step 2: Storage — load from flash or initialise fresh ─────────────
         let is_dev_mode = commissioning.dev_mode();
         let (mut storage, loaded) =
-            Storage::new_flash_with_device_key(device_key, credential_key, is_dev_mode, &mut rng);
+            Storage::new_flash_with_device_key(device_key, is_dev_mode, &mut rng);
 
         if loaded {
             info!(

@@ -301,22 +301,11 @@ While CTAP2 doesn't mandate specific storage encryption, security best practices
 - Add self-test on initialization
 - Document key hierarchy and security model
 
-#### 3.1.4 Private Key Derivation - Deterministic from Credential ID
-**Location:** `src/ctap.rs`  
-**Issue:** Private keys derived deterministically from credential ID using `derive_private_key()`.
+#### 3.1.4 ✅ Private Keys - Random per Credential
+**Location:** `src/ctap.rs` (`generate_private_key`)  
+**Status:** Each credential gets a random private key from the TRNG-seeded CSPRNG. It is stored only in the AES-256-GCM encrypted credential record.
 
-**Security Concern:**  
-While key-wrapping approaches are valid, deterministic derivation without proper key isolation can be risky if master key is compromised.
-
-**Specification Context:**  
-CTAP2 doesn't mandate specific key storage, but requires protection equivalent to preventing private key extraction.
-
-**Impact:**  
-- ⚠️ **DESIGN REVIEW NEEDED** - Security model relies entirely on master key secrecy
-- ⚠️ If master key leaks, all credentials compromised
-- ✅ Acceptable if master key is properly protected in secure element
-
-**Recommendation:** Document key derivation security model clearly, ensure master key protection is robust.
+Earlier versions derived the key from the credential ID and the chip identifiers, which are not secret. Credentials registered with those versions keep working but should be registered again.
 
 #### 3.1.7 User Verification (UV) Always False
 **Location:** `src/ctap.rs`  
