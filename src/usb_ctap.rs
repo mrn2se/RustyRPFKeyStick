@@ -1,6 +1,4 @@
-//! USB CTAPHID placeholder implementation.
-
-use core::cell::UnsafeCell;
+//! USB device with the FIDO HID interface.
 
 use usb_device::class_prelude::*;
 use usb_device::device::UsbRev;
@@ -9,6 +7,7 @@ use usbd_hid::hid_class::HIDClass;
 
 use core::cell::RefCell;
 use cortex_m::peripheral::NVIC;
+use cortex_m::singleton;
 use critical_section::Mutex;
 use heapless::Deque;
 use rp235x_hal as hal;
@@ -29,49 +28,19 @@ const POLL_INTERVAL_MS: u8 = 5;
 static USB_REPORT_QUEUE: Mutex<RefCell<Deque<UsbReport, 4>>> =
     Mutex::new(RefCell::new(Deque::new()));
 
-/// A cell type that allows static mutable access via unsafe getter.
-///
-/// Safety invariants:
-/// 1. Must only be initialized once during device startup
-/// 2. Must use critical sections or other synchronization for multi-core access
-/// 3. The pattern here is safe because USB is initialized once on Core 0 before
-///    any concurrent access, and subsequent access is synchronized via interrupts
-///    being masked during critical operations.
-struct StaticCell<T>(UnsafeCell<T>);
+type Bus = hal::usb::UsbBus;
 
-// Safety: Access is synchronized via critical sections and interrupt masking
-unsafe impl<T> Sync for StaticCell<T> {}
-
-impl<T> StaticCell<T> {
-    const fn new(value: T) -> Self {
-        Self(UnsafeCell::new(value))
-    }
-
-    /// Get a mutable reference to the inner value.
-    ///
-    /// # Safety
-    /// Caller must ensure exclusive access through external synchronization.
-    /// In this module, safety is ensured by:
-    /// - Single-time initialization before any concurrent access
-    /// - Interrupt masking during access from main loop
-    /// - Critical sections in the interrupt handler
-    unsafe fn get(&self) -> &mut T {
-        unsafe { &mut *self.0.get() }
-    }
+/// USB device and HID class.  Both the main loop and the USB interrupt use
+/// them, always inside a critical section.
+struct UsbStack {
+    dev: UsbDevice<'static, Bus>,
+    hid: HIDClass<'static, Bus>,
 }
 
-static USB_BUS: StaticCell<Option<UsbBusAllocator<hal::usb::UsbBus>>> = StaticCell::new(None);
-static USB_DEV: StaticCell<Option<UsbDevice<'static, hal::usb::UsbBus>>> = StaticCell::new(None);
-static USB_STRINGS: StaticCell<Option<[StringDescriptors; 3]>> = StaticCell::new(None);
-static USB_HID: StaticCell<Option<HIDClass<'static, hal::usb::UsbBus>>> = StaticCell::new(None);
+static USB_STACK: Mutex<RefCell<Option<UsbStack>>> = Mutex::new(RefCell::new(None));
 
-// Flag to track if interrupt-based polling should be active
-static USB_INTERRUPT_ACTIVE: Mutex<RefCell<bool>> = Mutex::new(RefCell::new(false));
-
-pub struct UsbCtap {
-    usb_dev: &'static mut UsbDevice<'static, hal::usb::UsbBus>,
-    hid: &'static mut HIDClass<'static, hal::usb::UsbBus>,
-}
+/// Report I/O for the main loop.  Create it with `init`, once.
+pub struct UsbCtap(());
 
 // FIDO CTAPHID report descriptor (64-byte in/out)
 const FIDO_HID_REPORT_DESCRIPTOR: &[u8] = &[
@@ -102,26 +71,10 @@ impl UsbCtap {
     ) -> Self {
         let usb_bus = hal::usb::UsbBus::new(usb, usb_dpram, usb_clock, true, resets);
 
-        // Safety: USB is initialized exactly once during device startup on Core 0.
-        // After this initialization, access is synchronized through:
-        // 1. Main loop (Core 0) calls poll() with interrupts enabled
-        // 2. USB interrupt handler uses critical sections
-        // 3. No concurrent mutable access to the same USB state
-        unsafe {
-            let bus_slot = USB_BUS.get();
-            *bus_slot = Some(UsbBusAllocator::new(usb_bus));
-            let allocator = bus_slot.as_ref().unwrap();
-
-            let hid_slot = USB_HID.get();
-            *hid_slot = Some(HIDClass::new(
-                allocator,
-                FIDO_HID_REPORT_DESCRIPTOR,
-                POLL_INTERVAL_MS,
-            ));
-            let hid = hid_slot.as_mut().unwrap();
-
-            let strings_slot = USB_STRINGS.get();
-            *strings_slot = Some([
+        let allocator: &'static UsbBusAllocator<Bus> =
+            singleton!(: UsbBusAllocator<Bus> = UsbBusAllocator::new(usb_bus)).unwrap();
+        let strings: &'static [StringDescriptors<'static>; 3] =
+            singleton!(: [StringDescriptors<'static>; 3] = [
                 StringDescriptors::new(LangID::EN)
                     .manufacturer("rustyRPFkey Stick")
                     .product("rustyRPFkey")
@@ -134,43 +87,27 @@ impl UsbCtap {
                     .manufacturer("rustyRPFkey Stick (EN_GB)")
                     .product("rustyRPFkey (EN_GB)")
                     .serial_number("000001"),
-            ]);
-            let strings = strings_slot.as_ref().unwrap();
+            ])
+            .unwrap();
 
-            let dev_slot = USB_DEV.get();
-            *dev_slot = Some(
-                // VID/PID from build.rs (default: pid.codes 0x1209:0x0009)
-                UsbDeviceBuilder::new(allocator, UsbVidPid(USB_VID, USB_PID))
-                    .max_packet_size_0(64)
-                    .unwrap()
-                    .strings(&strings[..])
-                    .unwrap()
-                    .device_class(0x00)
-                    .usb_rev(UsbRev::Usb210)
-                    .build(),
-            );
+        let hid = HIDClass::new(allocator, FIDO_HID_REPORT_DESCRIPTOR, POLL_INTERVAL_MS);
+        // VID/PID from build.rs (default: pid.codes 0x1209:0x0009)
+        let dev = UsbDeviceBuilder::new(allocator, UsbVidPid(USB_VID, USB_PID))
+            .max_packet_size_0(64)
+            .unwrap()
+            .strings(&strings[..])
+            .unwrap()
+            .device_class(0x00)
+            .usb_rev(UsbRev::Usb210)
+            .build();
 
-            let usb_dev = dev_slot.as_mut().unwrap();
+        critical_section::with(|cs| {
+            USB_STACK.borrow_ref_mut(cs).replace(UsbStack { dev, hid });
+        });
+        // Safety: the interrupt handler only uses USB_STACK, which is ready.
+        unsafe { NVIC::unmask(hal::pac::Interrupt::USBCTRL_IRQ) };
 
-            // Enable USB interrupt
-            NVIC::unmask(hal::pac::Interrupt::USBCTRL_IRQ);
-
-            // Activate interrupt-based polling
-            critical_section::with(|cs| {
-                *USB_INTERRUPT_ACTIVE.borrow_ref_mut(cs) = true;
-            });
-
-            Self { usb_dev, hid }
-        }
-    }
-
-    /// Poll USB device - called from main loop for compatibility
-    /// The interrupt handler also polls for time-critical operations
-    pub fn poll(&mut self) {
-        // Polling is needed even with interrupts active for proper HID report handling
-        // The interrupt handles protocol-level operations, main loop handles report I/O
-        let hid_ref: &mut HIDClass<'static, hal::usb::UsbBus> = self.hid;
-        let _ = self.usb_dev.poll(&mut [hid_ref]);
+        Self(())
     }
 
     pub fn read_report(&mut self, buf: &mut [u8; 64]) -> Result<usize, UsbError> {
@@ -197,15 +134,10 @@ impl UsbCtap {
     }
 
     pub fn write_report(&mut self, buf: &[u8]) -> Result<usize, UsbError> {
-        // Mask USB interrupt to prevent data race with dev.poll() in the
-        // interrupt handler. Both push_raw_input() and poll() access shared
-        // endpoint state that is not internally synchronized.
-        NVIC::mask(hal::pac::Interrupt::USBCTRL_IRQ);
-        cortex_m::asm::dsb(); // Ensure mask takes effect before endpoint access
-
-        let result = (self.hid).push_raw_input(buf);
-
-        unmask_usb_interrupt();
+        let result = critical_section::with(|cs| match USB_STACK.borrow_ref_mut(cs).as_mut() {
+            Some(usb) => usb.hid.push_raw_input(buf),
+            None => Err(UsbError::InvalidState),
+        });
 
         if let Ok(len) = result {
             defmt::debug!("USB: Wrote {} bytes to host", len);
@@ -227,36 +159,25 @@ fn unmask_usb_interrupt() {
     }
 }
 
-/// Poll USB stack from IRQ context. Safe to call from the USB interrupt.
-pub fn usb_interrupt() {
-    // Safety: This function is called from USB interrupt context.
-    // Access to USB_DEV and USB_HID is safe because:
-    // 1. They are initialized before enabling interrupts
-    // 2. Interrupt handler and main loop don't access same fields simultaneously
-    // 3. USB hardware ensures proper sequencing of operations
-    unsafe {
-        let dev_slot = USB_DEV.get();
-        let hid_slot = USB_HID.get();
-
-        if let (Some(dev), Some(hid)) = (dev_slot.as_mut(), hid_slot.as_mut()) {
-            let poll_result = dev.poll(&mut [hid]);
-            if poll_result {
-                // Try to read a report and queue it
-                let mut report = [0u8; 64];
-                if let Ok(len) = hid.pull_raw_output(&mut report) {
-                    if len > 0 {
-                        critical_section::with(|cs| {
-                            let mut queue = USB_REPORT_QUEUE.borrow_ref_mut(cs);
-                            let _ = queue.push_back(report);
-                        });
-                        if report_queue_full() {
-                            NVIC::mask(hal::pac::Interrupt::USBCTRL_IRQ);
-                        }
-                    }
-                }
+/// Poll the USB stack from the USB interrupt and queue a received report.
+fn usb_interrupt() {
+    critical_section::with(|cs| {
+        let mut stack = USB_STACK.borrow_ref_mut(cs);
+        let Some(UsbStack { dev, hid }) = stack.as_mut() else {
+            return;
+        };
+        if !dev.poll(&mut [hid]) {
+            return;
+        }
+        let mut report = [0u8; 64];
+        if matches!(hid.pull_raw_output(&mut report), Ok(len) if len > 0) {
+            let mut queue = USB_REPORT_QUEUE.borrow_ref_mut(cs);
+            let _ = queue.push_back(report);
+            if queue.is_full() {
+                NVIC::mask(hal::pac::Interrupt::USBCTRL_IRQ);
             }
         }
-    }
+    });
 }
 
 use rp235x_hal::pac::interrupt;
